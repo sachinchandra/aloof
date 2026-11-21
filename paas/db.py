@@ -208,6 +208,10 @@ create table if not exists site_counts(day TEXT not null, kind TEXT not null, ke
 alter table releases add column if not exists actor_account_id bigint;
 alter table releases add column if not exists actor_method TEXT;
 """)
+    ,(27, """
+alter table accounts add column if not exists billing_exempt INTEGER default 0;
+update accounts set billing_exempt=1 where id=2 and lower(email)='sachinchandra.999@gmail.com';
+""")
 ]
 def _dialect(sql):
     if PG: return sql.replace("AUTOPK", "bigserial primary key").replace("REAL", "double precision")
