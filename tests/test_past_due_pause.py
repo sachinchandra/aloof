@@ -65,7 +65,7 @@ def test_status_active_also_resumes_and_diagnose(fake_engine):
 
 def test_free_cap_message_unchanged(fake_engine):
     _, aid = _setup("pd63"); billing.cap_account(aid)
-    assert st("pd63-worker") == "capped"; billing.uncap_account(aid, "new month"); assert st("pd63-worker") == "idle"
+    assert st("pd63-worker") == "capped"; billing.uncap_account(aid, "new month"); assert st("pd63-worker") == "running"   # uncap now restarts workers (QA Dec 1)
 
 def test_past_due_free_fallback_uses_past_due_copy(fake_engine, monkeypatch):
     """QA Nov 4: Hobby payment fails with PAAS_PAST_DUE_ACTION=free -> capped, but the event and 402 say payment failed, not free-tier cap."""

@@ -97,9 +97,12 @@ def is_past_due(acct):
 def cap_account(acct):
     from . import engine
     pd = is_past_due(acct)   # Hobby/Pro payment failed and the account fell back to Free: say so, not "free tier cap"
-    for app in q("select name from apps where account_id=? and status in ('running','idle')", (acct,)):
+    for app in q("select name, spec from apps where account_id=? and status in ('running','idle')", (acct,)):
+        # remember the size first (as pause_past_due does): scaling to 0 overwrites spec.instances, and uncap_account restores it
+        n0 = len(q("select id from instances where app=? and status='running'", (app["name"],))) or int(load_spec(app["spec"]).get("instances") or 0)
         engine.scale(app["name"], 0, reason="payment past due" if pd else "free tier cap reached")
-        q("update apps set status='capped' where name=?", (app["name"],))
+        sp = load_spec(q("select spec from apps where name=?", (app["name"],), one=True)["spec"]); sp["_resume_instances"] = n0
+        q("update apps set status='capped', spec=? where name=?", (dump_spec(sp), app["name"]))
         event(app["name"], PAST_DUE_PAUSE if pd else "paused: free tier included usage used up for this month; upgrade or wait for next month")
 PAST_DUE_MSG = PAST_DUE_PAUSE
 def pause_past_due(acct):
@@ -109,7 +112,8 @@ def pause_past_due(acct):
     from . import engine
     out = []
     for app in q("select name, spec from apps where account_id=? and status in ('running','idle','capped')", (acct,)):
-        n0 = len(q("select id from instances where app=? and status='running'", (app["name"],))) or int(load_spec(app["spec"]).get("instances") or 0)
+        sp0 = load_spec(app["spec"])   # a capped app is already at 0: keep the size cap_account saved instead of overwriting it with 0
+        n0 = len(q("select id from instances where app=? and status='running'", (app["name"],))) or int(sp0.get("instances") or 0) or int(sp0.get("_resume_instances") or 0)
         engine.scale(app["name"], 0, reason="payment past due")
         sp = load_spec(q("select spec from apps where name=?", (app["name"],), one=True)["spec"]); sp["_resume_instances"] = n0
         q("update apps set status='past_due', spec=?, updated=? where name=?", (dump_spec(sp), time.time(), app["name"]))
@@ -129,9 +133,49 @@ def resume_past_due(acct, why="payment received"):
         if n: engine.scale(app["name"], n, reason="resume after payment")
         out.append(app["name"])
     return out
+def plan_blocked(acct, spec, name=None):
+    """Upgrade message if the app's plan isn't allowed on the account's current tier (e.g. a leftover shared-1x-1gb on Free), else None."""
+    from .plans import TIERS
+    tier = (q("select tier from accounts where id=?", (acct,), one=True) or {}).get("tier") or "free"
+    allowed = TIERS.get(tier, TIERS["free"]).get("plans")
+    if not allowed or spec.get("plan") in allowed: return None
+    return (f"app '{name or spec.get('name')}' is paused: plan {spec.get('plan')} isn't available on the {tier} tier "
+            f"(allowed: {', '.join(allowed)}). Upgrade to hobby (Dashboard → Billing, or PUT /v1/billing/tier) to bring it back.")
 def uncap_account(acct, why):
-    for app in q("select name from apps where account_id=? and status='capped'", (acct,)):
-        q("update apps set status='idle', updated=? where name=?", (time.time(), app["name"])); event(app["name"], f"unpaused ({why}); wakes on next request")
+    """Free-tier cap lifted (new month, or an upgrade): actively restart what the cap stopped, like resume_past_due does.
+    An idle app only wakes on an HTTP request, and only if it is autoscaled; workers, cron and Postgres never get one. So fixed-size
+    apps, workers and Postgres go back to their saved size (at least 1), autoscaled apps with min>=1 go back to min, and only
+    autoscale min=0 apps are left idle to wake on the next request. Apps whose plan the current tier doesn't allow stay capped
+    (never idle, so the proxy can't cold-start them) with an upgrade message; a later uncap after an upgrade restores them."""
+    from . import engine
+    out = []
+    for app in q("select name, spec from apps where account_id=? and status='capped'", (acct,)):
+        name = app["name"]; sp = load_spec(app["spec"])
+        msg = plan_blocked(acct, sp, name)
+        if msg:
+            event(name, f"still paused ({why}): {msg.split(': ', 1)[1]}"); continue
+        saved = sp.get("_resume_instances"); a = sp.get("autoscale")
+        n = int(saved if saved is not None else (sp.get("instances") or 0) or 0)
+        if sp.get("_resume_set"): pass   # the customer scaled it while paused: honour it exactly (as resume_past_due, N5-4)
+        elif a:
+            lo = int(a.get("min") or 0); hi = int(a.get("max") or lo)
+            n = min(lo, hi) if lo >= 1 else 0   # min>=1: back to min (the autoscaler grows it); min=0: scale-to-zero, wakes on request
+        elif n < 1: n = 1
+        n = max(0, min(n, 10))
+        try:
+            if n: engine.scale(name, n, reason=f"unpaused: {why}")
+        except Exception:
+            log.exception("uncap: restarting %s failed", name)
+            event(name, f"unpause ({why}): restart failed; it stays paused and is retried at the next unpause. Scale or redeploy it to start it now.")
+            continue
+        sp = load_spec(q("select spec from apps where name=?", (name,), one=True)["spec"])
+        sp.pop("_resume_instances", None); sp.pop("_resume_set", None); sp["instances"] = n
+        status = "running" if n else ("idle" if a else "stopped")
+        q("update apps set status=?, spec=?, updated=? where name=?", (status, dump_spec(sp), time.time(), name))
+        event(name, f"unpaused ({why}); " + (f"restarted with {n} instance(s)" if n else
+                                              "scaled to zero, wakes on next request" if a else "stays stopped (scaled to 0 while paused)"))
+        out.append(name)
+    return out
 def month_summary(account_id, mk=None):
     from .plans import TIERS
     mk = mk or month_key(); a = q("select tier from accounts where id=?", (account_id,), one=True); t = TIERS.get((a or {}).get("tier") or "free", TIERS["free"])
