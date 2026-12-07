@@ -201,6 +201,14 @@ PAST_DUE_ACCT = ("the latest payment for your plan failed, so deploys and scalin
                  "everything resumes automatically once the payment succeeds")
 class PastDue(Exception):
     """Account past due under PAAS_PAST_DUE_ACTION=limit: the API answers 402 (not a PermissionError, so no route maps it to 409)."""
+class PlanBlocked(Exception):
+    """The app's plan isn't allowed on the account's current tier (e.g. a leftover shared-1x-1gb on Free): starting it is refused,
+    the API answers 402 with the upgrade message. Only user-initiated scale-ups and deploys are gated; scale to 0 always works."""
+def _plan_gate(account_id, spec, name):
+    if account_id is None: return
+    from . import billing
+    msg = billing.plan_blocked(account_id, spec, name)
+    if msg: raise PlanBlocked(msg)
 def past_due_limited(account_id):
     if account_id is None: return False
     from . import promo_policy
@@ -222,6 +230,7 @@ def deploy(account_id, spec):
     if "plan" not in spec and account_id is not None: spec["plan"] = default_plan(account_id)
     spec = validate(spec); name = spec["name"]
     if ex and ex["account_id"] != account_id: raise PermissionError(f"app name taken: '{name}' belongs to another account (names are global). Pick another name, e.g. {name}-{secrets.token_hex(2)}")
+    if ex and ex["account_id"] == account_id and ex["status"] != "destroyed": _plan_gate(account_id, spec, name)   # redeploy of a blocked plan: 402
     _set_region(spec, ex, account_id)
     _check_platform_image(account_id, spec)
     acct_net = f"aloof-acct-{account_id}"   # private network: <app>.internal resolves between this account's apps only
@@ -303,6 +312,7 @@ def rollback(name, version=None, reason=None, only_if_latest=None):
         for x in json.loads(db["attached"] or "[]"):
             if x["app"] == name and x["var"] in now_spec.get("env", {}): spec["env"][x["var"]] = now_spec["env"][x["var"]]
     spec["_image"] = r["image"]
+    _plan_gate(app["account_id"], spec, name)   # rolling back onto (or into) a plan the tier doesn't allow: 402
     pending_actor = _get_pending_actor()
     if pending_actor[0]: spec["_actor"] = {"account_id": pending_actor[0], "method": pending_actor[1]}
     q("update apps set spec=?, status='queued', updated=?, error=null, build_owner=? where name=?", (dump_spec(spec), time.time(), OWNER, name))
@@ -495,7 +505,12 @@ def scale(name, n, reason="manual"):
             spec["_resume_instances"] = 0; spec["_resume_set"] = True
             q("update apps set spec=?, updated=? where name=?", (dump_spec(spec), time.time(), name))
             event(name, f"scaled to 0 while paused ({reason}); stays stopped when the payment clears"); return get_app(name)
+        if app["status"] == "capped" and not n and reason == "manual":   # customer turned it off while capped: uncap keeps it off
+            spec["_resume_instances"] = 0; spec["_resume_set"] = True
+            q("update apps set spec=?, updated=? where name=?", (dump_spec(spec), time.time(), name))
+            event(name, f"scaled to 0 while paused ({reason}); stays stopped when the cap lifts"); return get_app(name)
         if n and reason == "manual" and past_due_limited(app["account_id"]): raise PastDue(PAST_DUE_ACCT)
+        if n and reason == "manual": _plan_gate(app["account_id"], spec, name)   # internal restores (uncap, resume, autoscaler, cold start) aren't "manual"
         a = spec.get("autoscale"); n = max(0, min(int(n), 10))
         if a and reason == "manual": a["min"] = min(a["min"], n); a["max"] = max(a["max"], n)
         cur = q("select * from instances where app=? and status='running' order by started", (name,))
@@ -726,10 +741,11 @@ def backfill_template_owned():
             if q("update volumes set template_app=? where name=? and account_id=? and template_app is null returning name", (app, vn, r["account_id"])): n += 1
         if "postgres" in t and q("update pg_dbs set template_app=? where name=? and account_id=? and template_app is null returning name", (app, f"{app}-db", r["account_id"])): n += 1
     return n
+PRIVATE_SPEC_KEYS = {"env", "_resume_instances", "_resume_set"}   # env values are secret; the _resume_* keys are billing bookkeeping
 def get_app(name):
     a = q("select * from apps where name=?", (name,), one=True)
     if not a: return None
-    spec = load_spec(a.pop("spec")); a["spec"] = {k:v for k,v in spec.items() if k!="env"}
+    spec = load_spec(a.pop("spec")); a["spec"] = {k:v for k,v in spec.items() if k not in PRIVATE_SPEC_KEYS}
     a["env_keys"] = sorted(spec.get("env",{})); a["domains"] = [d["domain"] for d in q("select domain from domains where app=?", (name,))]; a["plan"] = PLANS[spec["plan"]] | {"id": spec["plan"]}
     a["instances"] = q("select id,provider,node_id,host,port,status,started from instances where app=? and status='running'", (name,))
     return a

@@ -20,6 +20,11 @@ def cold_start(app):
     """Called by the proxy when an autoscaled app has 0 instances. Blocks until one instance is ready."""
     with _cold.setdefault(app, threading.Lock()):
         if q("select 1 from instances where app=? and status='running'", (app,), one=True): return True
+        ap = q("select account_id, spec from apps where name=?", (app,), one=True)
+        if ap:   # never wake an app whose plan the account's tier doesn't allow (QA 4b: leftover shared-1x-1gb on Free)
+            from . import billing
+            from .crypto import load_spec
+            if billing.plan_blocked(ap["account_id"], load_spec(ap["spec"]), app): return False
         t = time.time(); engine.scale(app, 1, reason="cold start"); event(app, f"cold start took {time.time()-t:.2f}s")
         return bool(q("select 1 from instances where app=? and status='running'", (app,), one=True))
 def autoscale_tick():
