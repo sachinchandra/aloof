@@ -35,6 +35,9 @@ def _debit(acct, amount, kind, ref, now):
     _writable(acct)
     q("update accounts set credit_cents = credit_cents - ? where id=?", (amount, acct))
     q("insert into ledger(account_id,ts,amount_cents,kind,ref) values(?,?,?,?,?)", (acct, now, -round(amount, 4), kind, ref))
+def is_exempt(acct):
+    a = q("select billing_exempt from accounts where id=?", (acct,), one=True)
+    return bool(a and a.get("billing_exempt"))
 def meter_tick(now=None):
     """Meter compute (per second), volumes (GB-month, provisioned size) and egress (per GB beyond the tier allowance).
     All amounts in US cents. Tier fee is charged at the start of each month unless a Stripe subscription pays it."""
@@ -67,16 +70,18 @@ def meter_tick(now=None):
         gb = nbytes / 1e9; used_gb, _ = _month(acct, mk, "egress"); free_left = max(0, tier["egress_gb"] - used_gb)
         add(acct, "egress", gb, max(0, gb - free_left) * RATES["egress_usd_gb"] * 100)
     # monthly tier fee (once per account per month)
-    for a in q("select id, tier, month_key, stripe_subscription from accounts where month_key is null or month_key != ?", (mk,)):
+    for a in q("select id, tier, month_key, stripe_subscription, billing_exempt from accounts where month_key is null or month_key != ?", (mk,)):
         tier = TIERS.get(a["tier"] or "free", TIERS["free"])
         q("update accounts set month_key=? where id=?", (mk, a["id"])); uncap_account(a["id"], "new month")
-        if tier["fee_usd"] and not a.get("stripe_subscription"): _debit(a["id"], tier["fee_usd"] * 100, "plan", f"{a['tier']} plan {mk}", now)
+        if tier["fee_usd"] and not a.get("stripe_subscription") and not a.get("billing_exempt"): _debit(a["id"], tier["fee_usd"] * 100, "plan", f"{a['tier']} plan {mk}", now)
     for acct, kinds in charges.items():
-        tier = TIERS.get((q("select tier from accounts where id=?", (acct,), one=True) or {}).get("tier") or "free", TIERS["free"])
+        acc = q("select tier, billing_exempt from accounts where id=?", (acct,), one=True) or {}
+        tier = TIERS.get(acc.get("tier") or "free", TIERS["free"])
         before = sum(_month(acct, mk, k)[1] for k in ("compute", "volume", "egress", "postgres", "backup"))
         for k, (qty, cost) in kinds.items(): _bump(acct, mk, k, qty, cost)
         total = sum(c for _, c in kinds.values()); after = before + total
         billable = max(0, after - tier["included_usage_usd"] * 100) - max(0, before - tier["included_usage_usd"] * 100)
+        if acc.get("billing_exempt"): continue   # usage is recorded; never debit or hard-cap
         if tier.get("hard_cap"):     # free tier never draws on the wallet; at the cap its apps sleep until next month/upgrade
             if after >= tier["included_usage_usd"] * 100: cap_account(acct)
             continue
@@ -84,7 +89,7 @@ def meter_tick(now=None):
             _debit(acct, billable, "usage", "metered " + ", ".join(f"{k} {c:.3f}c" for k, (_, c) in kinds.items() if c), now)
     if E("PAAS_SUSPEND_ON_ZERO", "1") == "1":
         from . import engine
-        for a in q("select id from accounts where credit_cents <= 0"):
+        for a in q("select id from accounts where credit_cents <= 0 and coalesce(billing_exempt,0)=0"):
             for app in q("select name from apps where account_id=? and status in ('running','idle')", (a["id"],)):
                 engine.scale(app["name"], 0, reason="suspended: balance exhausted")
                 q("update apps set status='suspended' where name=?", (app["name"],)); event(app["name"], "suspended: prepaid balance exhausted; top up to resume")
@@ -186,7 +191,7 @@ def check_low_balance(now=None):
     """Called from meter_tick. Emails each threshold once (72h, 24h, custom $, suspended); credit() re-arms after a top-up."""
     from .auth import send_mail
     sent_n = 0
-    for a in q("select id, email, lowbal_sent, lowbal_alerts, is_test from accounts where (tier is not null and tier != ?) or credit_cents <= 0", ("free",)):
+    for a in q("select id, email, lowbal_sent, lowbal_alerts, is_test from accounts where coalesce(billing_exempt,0)=0 and ((tier is not null and tier != ?) or credit_cents <= 0)", ("free",)):
         from .engine import undeliverable_email
         if undeliverable_email(a.get("email")): continue   # example.com, .test, ... can't receive mail (is_test never blocks account mail)
         try:

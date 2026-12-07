@@ -251,9 +251,10 @@ def _process(ev):
             q("update stripe_sessions set invoice_url=? where invoice_id=? and kind='topup'", (o.get("hosted_invoice_url"), o.get("id")))
         return 200, {"ok": True}
     if t in ("customer.subscription.deleted", "customer.subscription.updated"):
-        r = q("select id, tier from accounts where stripe_subscription=?", (o.get("id"),), one=True)
+        r = q("select id, tier, billing_exempt from accounts where stripe_subscription=?", (o.get("id"),), one=True)
         if not r: return 200, {"ok": True, "ignored": "unknown subscription"}
         if t.endswith("deleted") or o.get("status") in ("canceled", "unpaid", "incomplete_expired"):
+            if r.get("billing_exempt"): return 200, {"ok": True, "tier": r["tier"], "exempt": True}
             set_tier(r["id"], "free", None, why=f"stripe {t} ({o.get('status')})"); return 200, {"ok": True, "tier": "free"}
         from . import promo_policy
         if o.get("status") == "past_due":

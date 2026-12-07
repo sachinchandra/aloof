@@ -201,8 +201,11 @@ PAST_DUE_ACCT = ("the latest payment for your plan failed, so deploys and scalin
                  "everything resumes automatically once the payment succeeds")
 class PastDue(Exception):
     """Account past due under PAAS_PAST_DUE_ACTION=limit: the API answers 402 (not a PermissionError, so no route maps it to 409)."""
+def billing_exempt(account_id):
+    a = q("select billing_exempt from accounts where id=?", (account_id,), one=True) if account_id is not None else None
+    return bool(a and a.get("billing_exempt"))
 def past_due_limited(account_id):
-    if account_id is None: return False
+    if account_id is None or billing_exempt(account_id): return False
     from . import promo_policy
     if promo_policy.past_due_action() != "limit": return False
     a = q("select past_due_since from accounts where id=?", (account_id,), one=True)
@@ -212,7 +215,7 @@ def deploy(account_id, spec):
     if not account_active(account_id): raise PermissionError("this account is suspended or being deleted; deploys are disabled")
     if not spec.get("plan"): spec.pop("plan", None)   # empty/None = "not given": redeploys keep their plan, new apps get default_plan()
     ex = q("select * from apps where name=?", (spec.get("name"),), one=True)
-    if ex and ex.get("status") == "past_due": raise PastDue(PAST_DUE_APP)
+    if ex and ex.get("status") == "past_due" and not billing_exempt(account_id or ex.get("account_id")): raise PastDue(PAST_DUE_APP)
     if ex and ex["account_id"] == account_id and ex["status"] != "destroyed":   # redeploy: keep attached state
         old = load_spec(ex["spec"])
         for k in ("volumes", "autoscale", "health", "plan", "port", "instances", "command", "networks", "net_alias", "kind", "pg_plan", "provider",
@@ -284,7 +287,7 @@ def rollback(name, version=None, reason=None, only_if_latest=None):
     """Redeploy an earlier release's image + config (env, plan, port, command, scale, health). Volumes, Postgres attachments and
     domains stay as they are now. No rebuild, so it's fast; zero-downtime like any deploy."""
     ap = q("select account_id, status from apps where name=?", (name,), one=True)
-    if ap and ap["status"] == "past_due": raise PastDue(PAST_DUE_APP)
+    if ap and ap["status"] == "past_due" and not billing_exempt(ap["account_id"]): raise PastDue(PAST_DUE_APP)
     if ap and past_due_limited(ap["account_id"]): raise PastDue(PAST_DUE_ACCT)
     cur = q("select version from releases where app=? and status='active' order by version desc", (name,), one=True)
     if version is None:
@@ -490,8 +493,8 @@ def scale(name, n, reason="manual"):
     with _lock(name):
         app = q("select * from apps where name=?", (name,), one=True); spec = load_spec(app["spec"])
         if app["status"] in ("destroyed","failed","building","queued") or not spec.get("_image"): return get_app(name)
-        if app["status"] == "past_due" and n: raise PastDue(PAST_DUE_APP)   # only billing.resume_past_due restarts it
-        if app["status"] == "past_due":   # manual scale to 0 while paused: remember it, so resume honours it (N5-4)
+        if app["status"] == "past_due" and n and not billing_exempt(app["account_id"]): raise PastDue(PAST_DUE_APP)   # only billing.resume_past_due restarts it
+        if app["status"] == "past_due" and not billing_exempt(app["account_id"]):   # manual scale to 0 while paused: remember it, so resume honours it (N5-4)
             spec["_resume_instances"] = 0; spec["_resume_set"] = True
             q("update apps set spec=?, updated=? where name=?", (dump_spec(spec), time.time(), name))
             event(name, f"scaled to 0 while paused ({reason}); stays stopped when the payment clears"); return get_app(name)
