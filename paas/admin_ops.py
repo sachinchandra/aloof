@@ -30,7 +30,7 @@ def detail(account_id: int, _=Depends(www.require_admin)):
     rel = [r for r in q("select app, version, status, reason, created from releases order by created desc limit 2000") if r["app"] in names][:25]
     ss = q("select id, kind, tier, status, amount_cents, created, updated from stripe_sessions where account_id=? order by created desc limit 50", (account_id,))
     for s in ss: s["refundable_cents"] = _refundable(s)
-    return {"profile": {k: a.get(k) for k in ("id", "email", "created", "tier", "is_test", "is_admin", "suspended", "email_verified", "country", "billing_name", "stripe_subscription", "deleting")}
+    return {"profile": {k: a.get(k) for k in ("id", "email", "created", "tier", "is_test", "is_admin", "suspended", "email_verified", "country", "billing_name", "stripe_subscription", "deleting", "billing_exempt")}
                        | {"destroyed_apps": sum(1 for x in apps if x["status"] == "destroyed")}
                        | {"credit_usd": round((a.get("credit_cents") or 0) / 100, 2), "totp": bool(a.get("totp_enabled"))},
             "apps": apps, "deploys": rel, "stripe": ss,
@@ -65,6 +65,17 @@ def credit(account_id: int, b: Credit, ctx=Depends(www.require_owner_2fa)):
     (billing.credit if cents > 0 else billing.credit_rows)(account_id, cents, "admin_adjust", why)
     audit(_who(ctx), None, "admin.credit", f"account={account_id} email={a['email']} amount_usd={cents/100:.2f} reason={why}")
     return {"ok": True, "credit_usd": round((_acct(account_id)["credit_cents"] or 0) / 100, 2)}
+class BillingExempt(BaseModel): exempt: bool; confirm: str; reason: str = ""
+@R.post("/v1/admin/accounts/{account_id}/billing-exempt")
+def billing_exempt(account_id: int, b: BillingExempt, ctx=Depends(www.require_owner_2fa)):
+    a = _acct(account_id); _typed(a, b.confirm); why = _reason(b.reason)
+    if b.exempt:
+        q("update accounts set billing_exempt=1, past_due_since=null where id=?", (account_id,))
+        from . import billing; billing.resume_suspended(account_id)
+    else:
+        q("update accounts set billing_exempt=0 where id=?", (account_id,))
+    audit(_who(ctx), None, "admin.billing_exempt", f"account={account_id} email={a['email']} exempt={int(bool(b.exempt))} reason={why}")
+    return {"ok": True, "billing_exempt": bool(b.exempt)}
 class Refund(BaseModel): session_id: str; amount_usd: float = Field(allow_inf_nan=False, gt=0, le=100000); confirm: str; reason: str = ""
 @R.post("/v1/admin/accounts/{account_id}/refund")
 def refund(account_id: int, b: Refund, ctx=Depends(www.require_owner_2fa)):

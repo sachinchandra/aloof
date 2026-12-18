@@ -78,6 +78,9 @@ def clawback_starter(acct, session):
     return take
 def mark_past_due(acct, why):
     """invoice.payment_failed / status past_due. Returns the action taken."""
+    if (q("select billing_exempt from accounts where id=?", (acct,), one=True) or {}).get("billing_exempt"):
+        from .db import audit; audit(acct, None, "billing.past_due_ignored_exempt", f"account={acct} ({why})")
+        return "exempt"
     act = past_due_action()
     q("update accounts set past_due_since=coalesce(past_due_since, ?) where id=?", (time.time(), acct))
     from .db import audit; audit(acct, None, "billing.past_due", f"account={acct} action={act} ({why})")
