@@ -294,6 +294,8 @@ def providers():
     return out
 @app.exception_handler(engine.PastDue)
 async def _past_due_402(request, exc): return JSONResponse({"detail": str(exc), "code": "payment_past_due"}, status_code=402)
+@app.exception_handler(engine.PlanBlocked)
+async def _plan_blocked_402(request, exc): return JSONResponse({"detail": str(exc), "code": "plan_upgrade_required"}, status_code=402)
 @app.post("/v1/apps")
 def deploy(r: DeployReq, request: Request, a=Depends(acct)):
     if r.name.startswith("pg-"): raise HTTPException(400, "app names starting with pg- are reserved for managed Postgres")
@@ -1421,7 +1423,9 @@ async def edge(path: str, request: Request):
     if not name: return PlainTextResponse(f"{BRAND} edge: use https://<app>.{URL_DOMAIN}/, a verified custom domain, or /_app/<app>/", 404)
     insts = q("select id,host,port from instances where app=? and status='running'", (name,))
     if not insts:
-        ap = q("select spec,status from apps where name=?", (name,), one=True)
+        ap = q("select spec,status,account_id from apps where name=?", (name,), one=True)
+        blocked = billing.plan_blocked(ap["account_id"], json.loads(ap["spec"]), name) if ap and ap["status"] in ("idle","running","capped") else None
+        if blocked and ap["status"] in ("idle","running"): return PlainTextResponse(blocked, 402)   # never cold-start a plan the tier doesn't allow
         if ap and ap["status"] in ("idle","running") and json.loads(ap["spec"]).get("autoscale"):
             controller.M.begin(name)   # count the waiting request so the autoscaler doesn't scale us back down
             try: await asyncio.to_thread(controller.cold_start, name)
@@ -1430,6 +1434,7 @@ async def edge(path: str, request: Request):
             insts = q("select id,host,port from instances where app=? and status='running'", (name,))
         if not insts and ap and (ap["status"] == "past_due" or (ap["status"] == "capped" and billing.is_past_due(ap["account_id"]))):
             return PlainTextResponse(billing.PAST_DUE_PAUSE, 402)
+        if not insts and blocked: return PlainTextResponse(blocked, 402)
         if not insts and ap and ap["status"] == "capped": return PlainTextResponse(f"app '{name}' is paused: free tier usage cap reached for this month", 402)
         if not insts: return PlainTextResponse(f"app '{name}' has no running instances", 503)
     i = lb.pick(name, insts); tried = set()
