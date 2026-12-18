@@ -185,6 +185,7 @@ def test_meter_charges_and_suspends(monkeypatch):
     calls = []; monkeypatch.setattr(engine, "scale", lambda n, k, reason="": calls.append((n, k)))
     billing.meter_tick()
     assert q("select credit_cents from accounts where id=?", (a["id"],), one=True)["credit_cents"] < 0
+    calls = [c for c in calls if c[0] == "meterapp"]   # other tests' leftover capped apps may be restarted by the same tick's month rollover
     assert calls == [("meterapp", 0)] and q("select status from apps where name='meterapp'", one=True)["status"] == "suspended"
 
 # ---------------- TXT verification against a real DNS server (dnslib) ----------------
