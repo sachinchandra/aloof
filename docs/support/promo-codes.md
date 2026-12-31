@@ -1,7 +1,10 @@
-# Support note: FIRST1 / EARLY3
+# Support note: promo codes
 
-**What they are:** FIRST1 = Hobby free for 1 month; EARLY3 = Hobby free for 3 months. Each: 50 uses max, first-time
-customers only, Hobby plan only, expires 1 Jan 2027 01:29 IST (31 Dec 23:59 UTC+4). Full table: `docs/billing-promos.md`.
+**Status:** FIRST1 (Hobby free for 1 month) and EARLY3 (Hobby free for 3 months) expired on 1 Jan 2027 01:29 IST
+(31 Dec 2026 23:59 UTC+4) and are no longer advertised. Stripe rejects them after that time. No promo code is
+currently advertised. History: `docs/billing-promos.md`.
+
+**"FIRST1 / EARLY3 doesn't work":** expected after expiry. Don't extend or recreate them from support; ask the owner.
 
 **"My code doesn't work":**
 1. `GET /v1/admin/promos`: is the code still active, with uses remaining and not expired?
