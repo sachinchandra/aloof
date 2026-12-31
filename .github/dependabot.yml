@@ -7,11 +7,13 @@ updates:
     open-pull-requests-limit: 5
     ignore:
       - dependency-name: "mcp"
-        update-types: ["version-update:semver-major"]
+        versions: [">=2.0.0"]
     groups:
       python-dependencies:
         patterns:
           - "*"
+        exclude-patterns:
+          - "mcp"
 
   - package-ecosystem: github-actions
     directory: "/"

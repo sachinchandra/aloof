@@ -621,7 +621,7 @@ class TierReq(BaseModel): tier: str
 @app.put("/v1/billing/tier")
 def billing_tier(t: TierReq, a=Depends(acct)):
     """Switch tier paid from the prepaid wallet. Upgrades charge the fee difference now (pro-rated); downgrades apply immediately, no refund.
-    With a Stripe subscription use /v1/billing/subscribe or the portal instead."""
+    With a Stripe subscription use /v1/billing/subscribe or the portal instead. Billing-exempt accounts are not charged."""
     from .crypto import load_spec
     if t.tier not in TIERS: raise HTTPException(400, f"tier must be one of {list(TIERS)}")
     if a.get("stripe_subscription"): raise HTTPException(409, "tier is managed by your card subscription; change it in Billing → Manage billing (POST /v1/billing/portal)")
@@ -630,7 +630,7 @@ def billing_tier(t: TierReq, a=Depends(acct)):
         bad = [r["name"] for r in q("select name, spec from apps where account_id=? and status!='destroyed'", (a["id"],)) if load_spec(r["spec"]).get("plan") not in new["plans"]]
         if bad: raise HTTPException(400, f"{t.tier} tier only runs {', '.join(new['plans'])}; change or destroy: {', '.join(bad)}")
     diff = (new["fee_usd"] - old["fee_usd"]) * 100
-    if diff > 0:
+    if diff > 0 and not billing.is_exempt(a["id"]):
         lt = time.localtime(); days = 30 - min(lt.tm_mday - 1, 29); charge = round(diff * days / 30, 2)
         if (a.get("credit_cents") or 0) < charge: raise HTTPException(402, f"insufficient credit: upgrade costs ${charge/100:.2f} now; top up first")
         q("update accounts set credit_cents=credit_cents-? where id=?", (charge, a["id"]))
@@ -984,11 +984,14 @@ def admin_edge_routes():
     """Where the edge sends each running instance: region, node and WireGuard upstream."""
     return remote.edge_routes()
 def paid_customers():
-    """Accounts that have actually paid us: a paid Stripe top-up/invoice, an active subscription, or a paid Razorpay order."""
-    return q("""select count(distinct id) as c from (
+    """Accounts that have actually paid us: a paid Stripe top-up/invoice, an active subscription, or a paid Razorpay order.
+    Excludes billing_exempt and is_admin accounts (owner's free-for-life account)."""
+    return q("""select count(distinct t.id) as c from (
       select account_id as id from stripe_sessions where status='paid'
       union select id from accounts where stripe_subscription is not null and stripe_subscription != ''
-      union select account_id as id from payments where status='paid') t""", one=True)["c"]
+      union select account_id as id from payments where status='paid') t
+      join accounts a on a.id = t.id
+      where coalesce(a.billing_exempt, 0) = 0 and coalesce(a.is_admin, 0) = 0""", one=True)["c"]
 from . import www
 @app.get("/v1/admin/metrics", dependencies=[Depends(www.require_admin_or_token)])
 def admin_metrics():
