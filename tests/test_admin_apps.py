@@ -61,8 +61,8 @@ def test_admin_apps_returns_apps_across_accounts(owner_session):
     for name, aid, st in ((f"app1{n}", ra["id"], "running"), (f"app2{n}", ra["id"], "idle"), (f"tapp{n}", ta["id"], "running")):
         q("insert into apps(name,account_id,spec,status,region,created,updated) values(?,?,?,?,?,?,?)",
           (name, aid, '{"plan":"shared-1x-512mb"}', st, "nbg1", now, now))
-    q("insert into releases(app,version,status,created) values(?,?,?,?)", (f"app1{n}", 1, "deployed", now - 3600))
-    q("insert into releases(app,version,status,created) values(?,?,?,?)", (f"app1{n}", 2, "deployed", now))
+    q("insert into releases(app,version,status,created) values(?,?,?,?)", (f"app1{n}", 1, "superseded", now - 3600))
+    q("insert into releases(app,version,status,created) values(?,?,?,?)", (f"app1{n}", 2, "active", now))
     try:
         r = owner_session.get("/v1/admin/apps")
         assert r.status_code == 200
@@ -268,9 +268,12 @@ def test_admin_apps_pagination(owner_session):
 
 
 def test_admin_apps_limit_max(owner_session):
-    """Limit is capped at 500."""
+    """Limit is capped at 500 via Query validation (returns 422 for >500)."""
     r = owner_session.get("/v1/admin/apps?limit=1000")
-    j = r.json()
+    assert r.status_code == 422
+    r2 = owner_session.get("/v1/admin/apps?limit=500")
+    assert r2.status_code == 200
+    j = r2.json()
     assert j["limit"] == 500
 
 
@@ -330,7 +333,7 @@ def test_admin_apps_no_env_decryption(owner_session, monkeypatch):
 
 
 def test_admin_apps_last_deploy_successful_only(owner_session):
-    """last_deploy_at uses latest successful (deployed) release, not failed."""
+    """last_deploy_at uses latest successful (active/superseded) release, not failed."""
     n = time.time_ns()
     real_email = f"real{n}@realco.io"
     ra = _reg_no_login(real_email)
@@ -338,16 +341,18 @@ def test_admin_apps_last_deploy_successful_only(owner_session):
     app_name = f"deplapp{n}"
     q("insert into apps(name,account_id,spec,status,region,created,updated) values(?,?,?,?,?,?,?)",
       (app_name, ra["id"], '{"plan":"shared-1x-512mb"}', "running", "nbg1", now, now))
-    success_time = now - 3600
+    superseded_time = now - 7200
+    active_time = now - 3600
     fail_time = now
-    q("insert into releases(app,version,status,created) values(?,?,?,?)", (app_name, 1, "deployed", success_time))
-    q("insert into releases(app,version,status,created) values(?,?,?,?)", (app_name, 2, "failed", fail_time))
+    q("insert into releases(app,version,status,created) values(?,?,?,?)", (app_name, 1, "superseded", superseded_time))
+    q("insert into releases(app,version,status,created) values(?,?,?,?)", (app_name, 2, "active", active_time))
+    q("insert into releases(app,version,status,created) values(?,?,?,?)", (app_name, 3, "failed", fail_time))
     try:
         r = owner_session.get(f"/v1/admin/apps?account_id={ra['id']}")
         j = r.json()
         app = next((a for a in j["apps"] if a["app_name"] == app_name), None)
         assert app is not None
-        assert app["last_deploy_at"] == success_time
+        assert app["last_deploy_at"] == active_time
     finally:
         q("delete from apps where name like ?", (f"%{n}",))
         q("delete from releases where app like ?", (f"%{n}",))
@@ -374,5 +379,78 @@ def test_admin_apps_sql_filters_in_query(owner_session):
         j_status = r_status.json()
         assert j_status["total"] == 0
         assert len(j_status["apps"]) == 0
+    finally:
+        q("delete from apps where name like ?", (f"%{n}",))
+
+
+def test_admin_apps_accounts_list_in_response(owner_session):
+    """Response includes full accounts list for dropdown population."""
+    n = time.time_ns()
+    real_email = f"acct{n}@realco.io"
+    ra = _reg_no_login(real_email)
+    now = time.time()
+    q("insert into apps(name,account_id,spec,status,region,created,updated) values(?,?,?,?,?,?,?)",
+      (f"acctapp{n}", ra["id"], '{"plan":"shared-1x-512mb"}', "running", "nbg1", now, now))
+    try:
+        r = owner_session.get("/v1/admin/apps")
+        j = r.json()
+        assert "accounts" in j
+        assert isinstance(j["accounts"], list)
+        acct_ids = {a["id"] for a in j["accounts"]}
+        assert ra["id"] in acct_ids
+        acct = next((a for a in j["accounts"] if a["id"] == ra["id"]), None)
+        assert acct is not None
+        assert acct["email"] == real_email
+        assert "is_test" in acct
+    finally:
+        q("delete from apps where name like ?", (f"%{n}",))
+
+
+def test_admin_apps_non_string_plan_handled(owner_session):
+    """Non-string plan values in spec JSON are handled gracefully."""
+    n = time.time_ns()
+    real_email = f"real{n}@realco.io"
+    ra = _reg_no_login(real_email)
+    now = time.time()
+    q("insert into apps(name,account_id,spec,status,region,created,updated) values(?,?,?,?,?,?,?)",
+      (f"intplan{n}", ra["id"], '{"plan":123}', "running", "nbg1", now, now))
+    q("insert into apps(name,account_id,spec,status,region,created,updated) values(?,?,?,?,?,?,?)",
+      (f"nullplan{n}", ra["id"], '{"plan":null}', "running", "nbg1", now, now))
+    q("insert into apps(name,account_id,spec,status,region,created,updated) values(?,?,?,?,?,?,?)",
+      (f"objplan{n}", ra["id"], '{"plan":{"nested":"bad"}}', "running", "nbg1", now, now))
+    try:
+        r = owner_session.get(f"/v1/admin/apps?account_id={ra['id']}")
+        assert r.status_code == 200
+        j = r.json()
+        intplan = next((a for a in j["apps"] if a["app_name"] == f"intplan{n}"), None)
+        nullplan = next((a for a in j["apps"] if a["app_name"] == f"nullplan{n}"), None)
+        objplan = next((a for a in j["apps"] if a["app_name"] == f"objplan{n}"), None)
+        assert intplan is not None and intplan["plan"] is None
+        assert nullplan is not None and nullplan["plan"] is None
+        assert objplan is not None and objplan["plan"] is None
+    finally:
+        q("delete from apps where name like ?", (f"%{n}",))
+
+
+def test_admin_apps_offset_max(owner_session):
+    """Offset is capped at 1,000,000."""
+    r = owner_session.get("/v1/admin/apps?offset=2000000")
+    assert r.status_code == 422
+
+
+def test_admin_apps_public_url_no_trailing_slash(owner_session):
+    """public_url should not have trailing slash."""
+    n = time.time_ns()
+    real_email = f"real{n}@realco.io"
+    ra = _reg_no_login(real_email)
+    now = time.time()
+    q("insert into apps(name,account_id,spec,status,region,created,updated) values(?,?,?,?,?,?,?)",
+      (f"slashapp{n}", ra["id"], '{"plan":"shared-1x-512mb"}', "running", "nbg1", now, now))
+    try:
+        r = owner_session.get(f"/v1/admin/apps?account_id={ra['id']}")
+        j = r.json()
+        app = next((a for a in j["apps"] if a["app_name"] == f"slashapp{n}"), None)
+        assert app is not None
+        assert not app["public_url"].endswith("/")
     finally:
         q("delete from apps where name like ?", (f"%{n}",))

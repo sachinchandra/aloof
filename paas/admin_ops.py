@@ -1,7 +1,7 @@
 """Owner dashboard: one account's detail, and the owner's actions on it (suspend, credit adjustment, Stripe refund, read-only view),
 plus admin 2FA enrollment. Every action needs the account's email typed back and writes an audit entry."""
 import html, json, time
-from fastapi import APIRouter, HTTPException, Request, Depends
+from fastapi import APIRouter, HTTPException, Request, Depends, Query
 from fastapi.responses import JSONResponse, HTMLResponse, RedirectResponse
 from pydantic import BaseModel, Field
 from .db import q, audit
@@ -248,7 +248,8 @@ def _parse_plan(spec_raw):
         return None
     try:
         s = json.loads(spec_raw)
-        return s.get("plan")
+        p = s.get("plan")
+        return p if isinstance(p, str) else None
     except Exception:
         return None
 
@@ -264,7 +265,7 @@ def _app_row(app, accounts, domains_by_app, last_deploy, last_active, url_domain
         if plan_info.get("vcpu") and plan_info.get("memory_mb"):
             plan_label = f"{plan} ({plan_info['vcpu']}vCPU/{plan_info['memory_mb']}MB)"
     app_domains = domains_by_app.get(app["name"]) or []
-    public_url = f"https://{app['name']}.{url_domain}/"
+    public_url = f"https://{app['name']}.{url_domain}"
     custom_domains = [d["domain"] for d in app_domains if d.get("verified")]
     return {
         "account_id": app["account_id"],
@@ -285,13 +286,13 @@ def _app_row(app, accounts, domains_by_app, last_deploy, last_active, url_domain
 
 @R.get("/v1/admin/apps")
 def admin_apps_list(account_id: int = None, status: str = None, include_test: bool = True,
-                    limit: int = 100, offset: int = 0, _=Depends(www.require_admin)):
+                    limit: int = Query(default=100, ge=1, le=500),
+                    offset: int = Query(default=0, ge=0, le=1_000_000),
+                    _=Depends(www.require_admin)):
     """List all apps across all accounts for the admin dashboard with pagination and SQL filtering."""
     from . import controller, api as _api, regions as _regions
     url_domain = _api.URL_DOMAIN
     default_region = _regions.DEFAULT
-    limit = max(1, min(limit, 500))
-    offset = max(0, offset)
     test_ids = set()
     if not include_test:
         test_ids = {r["id"] for r in q("select id from accounts where is_test=1")}
@@ -314,11 +315,13 @@ def admin_apps_list(account_id: int = None, status: str = None, include_test: bo
     by_status = {r["status"]: r["cnt"] for r in status_agg if r["status"]}
     running_row = q(f"select count(*) as cnt from apps where {where_clause} and status='running'", params, one=True)
     running = running_row["cnt"] if running_row else 0
+    all_accounts = q("select distinct a.id, a.email, a.is_test from accounts a inner join apps p on p.account_id=a.id where p.status!='destroyed' order by a.email")
     apps = q(f"select name, account_id, spec, status, region, created, updated from apps where {where_clause} order by account_id, name limit ? offset ?",
              params + [limit, offset])
     if not apps:
         return {"apps": [], "total": total, "running": running, "by_status": by_status,
-                "limit": limit, "offset": offset, "next_offset": None}
+                "limit": limit, "offset": offset, "next_offset": None,
+                "accounts": [{"id": a["id"], "email": a["email"], "is_test": bool(a["is_test"])} for a in all_accounts]}
     acct_ids = {a["account_id"] for a in apps}
     accounts = {a["id"]: a for a in q("select id, email, tier, is_test from accounts where id in (" + ",".join("?" * len(acct_ids)) + ")", list(acct_ids))}
     app_names = [a["name"] for a in apps]
@@ -328,7 +331,7 @@ def admin_apps_list(account_id: int = None, status: str = None, include_test: bo
     for d in domains:
         domains_by_app.setdefault(d["app"], []).append(d)
     last_deploy = {}
-    for r in q(f"select app, max(created) as latest from releases where app in ({placeholders}) and status='deployed' group by app", app_names):
+    for r in q(f"select app, max(created) as latest from releases where app in ({placeholders}) and status in ('active','superseded') group by app", app_names):
         last_deploy[r["app"]] = r["latest"]
     inst = q(f"select app, count(*) as cnt from instances where status='running' and app in ({placeholders}) group by app", app_names)
     inst_counts = {i["app"]: i["cnt"] for i in inst}
@@ -345,4 +348,5 @@ def admin_apps_list(account_id: int = None, status: str = None, include_test: bo
         "limit": limit,
         "offset": offset,
         "next_offset": next_offset,
+        "accounts": [{"id": a["id"], "email": a["email"], "is_test": bool(a["is_test"])} for a in all_accounts],
     }
