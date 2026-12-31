@@ -18,7 +18,7 @@ def test_prices_match_plans():
     assert RATES["egress_usd_gb"] == 0.06 and RATES["volume_usd_gb_month"] == 0.22 and [TIERS[t]["fee_usd"] for t in ("free", "hobby", "pro")] == [0, 5, 20]
 def test_compare_pages():
     for k in ("fly", "render"):
-        r = c.get(f"/compare/{k}"); assert r.status_code == 200 and 'class="tbl cmp"' in r.text and "$1.99/mo" in r.text and "FIRST1" in r.text
+        r = c.get(f"/compare/{k}"); assert r.status_code == 200 and 'class="tbl cmp"' in r.text and "$1.99/mo" in r.text and "FIRST1" not in r.text
         md = c.get(f"/compare/{k}.md").text; assert md.startswith("# Aloof vs")
         import re as _re
         from paas.mcp_tools import mcp_tool_names
