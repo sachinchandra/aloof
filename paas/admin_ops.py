@@ -242,19 +242,29 @@ def promo_eligibility_view(account_id, client=None):
     except RuntimeError as e: raise HTTPException(503, f"Stripe unavailable: {e}")
 
 # ---- admin apps listing ----
-def _app_row(app, accounts, domains_by_app, last_deploy, last_active):
-    """Build a single app row for the admin apps listing."""
-    from .crypto import load_spec
+def _parse_plan(spec_raw):
+    """Extract plan from spec JSON without decrypting env_enc (security: never touch secrets)."""
+    if not spec_raw:
+        return None
+    try:
+        s = json.loads(spec_raw)
+        return s.get("plan")
+    except Exception:
+        return None
+
+def _app_row(app, accounts, domains_by_app, last_deploy, last_active, url_domain, default_region):
+    """Build a single app row for the admin apps listing. Handles corrupt/undecryptable spec gracefully."""
     from .plans import PLANS, PG_PLANS
     acct = accounts.get(app["account_id"]) or {}
-    spec = load_spec(app.get("spec") or "{}")
-    plan = spec.get("plan", "shared-1x-256mb")
-    plan_info = PLANS.get(plan) or PG_PLANS.get(plan) or {}
-    plan_label = f"{plan}"
-    if plan_info.get("vcpu") and plan_info.get("memory_mb"):
-        plan_label = f"{plan} ({plan_info['vcpu']}vCPU/{plan_info['memory_mb']}MB)"
+    plan = _parse_plan(app.get("spec"))
+    plan_label = None
+    if plan:
+        plan_info = PLANS.get(plan) or PG_PLANS.get(plan) or {}
+        plan_label = plan
+        if plan_info.get("vcpu") and plan_info.get("memory_mb"):
+            plan_label = f"{plan} ({plan_info['vcpu']}vCPU/{plan_info['memory_mb']}MB)"
     app_domains = domains_by_app.get(app["name"]) or []
-    public_url = f"https://{app['name']}.aloof.si"
+    public_url = f"https://{app['name']}.{url_domain}/"
     custom_domains = [d["domain"] for d in app_domains if d.get("verified")]
     return {
         "account_id": app["account_id"],
@@ -267,50 +277,72 @@ def _app_row(app, accounts, domains_by_app, last_deploy, last_active):
         "status": app.get("status"),
         "plan": plan_label,
         "instance_count": app.get("instance_count") or 0,
-        "region": app.get("region") or "nbg1",
+        "region": app.get("region") or default_region,
         "created_at": app.get("created"),
         "last_deploy_at": last_deploy.get(app["name"]),
         "last_active_at": last_active.get(app["name"]),
     }
 
 @R.get("/v1/admin/apps")
-def admin_apps_list(account_id: int = None, status: str = None, include_test: bool = True, _=Depends(www.require_admin)):
-    """List all apps across all accounts for the admin dashboard."""
-    from . import controller
-    apps = q("select name, account_id, spec, status, region, created, updated from apps where status != 'destroyed' order by account_id, name")
-    if account_id is not None:
-        apps = [a for a in apps if a["account_id"] == account_id]
-    if status:
-        apps = [a for a in apps if a.get("status") == status]
-    acct_ids = {a["account_id"] for a in apps}
-    accounts = {a["id"]: a for a in q("select id, email, tier, is_test from accounts") if a["id"] in acct_ids}
+def admin_apps_list(account_id: int = None, status: str = None, include_test: bool = True,
+                    limit: int = 100, offset: int = 0, _=Depends(www.require_admin)):
+    """List all apps across all accounts for the admin dashboard with pagination and SQL filtering."""
+    from . import controller, api as _api, regions as _regions
+    url_domain = _api.URL_DOMAIN
+    default_region = _regions.DEFAULT
+    limit = max(1, min(limit, 500))
+    offset = max(0, offset)
+    test_ids = set()
     if not include_test:
-        test_ids = {aid for aid, a in accounts.items() if a.get("is_test")}
-        apps = [a for a in apps if a["account_id"] not in test_ids]
-        accounts = {k: v for k, v in accounts.items() if not v.get("is_test")}
-    domains = q("select domain, app, verified from domains")
+        test_ids = {r["id"] for r in q("select id from accounts where is_test=1")}
+    where_parts = ["status != 'destroyed'"]
+    params = []
+    if account_id is not None:
+        where_parts.append("account_id = ?")
+        params.append(account_id)
+    if status:
+        where_parts.append("status = ?")
+        params.append(status)
+    if not include_test and test_ids:
+        placeholders = ",".join("?" * len(test_ids))
+        where_parts.append(f"account_id NOT IN ({placeholders})")
+        params.extend(test_ids)
+    where_clause = " AND ".join(where_parts)
+    total_row = q(f"select count(*) as cnt from apps where {where_clause}", params, one=True)
+    total = total_row["cnt"] if total_row else 0
+    status_agg = q(f"select status, count(*) as cnt from apps where {where_clause} group by status", params)
+    by_status = {r["status"]: r["cnt"] for r in status_agg if r["status"]}
+    running_row = q(f"select count(*) as cnt from apps where {where_clause} and status='running'", params, one=True)
+    running = running_row["cnt"] if running_row else 0
+    apps = q(f"select name, account_id, spec, status, region, created, updated from apps where {where_clause} order by account_id, name limit ? offset ?",
+             params + [limit, offset])
+    if not apps:
+        return {"apps": [], "total": total, "running": running, "by_status": by_status,
+                "limit": limit, "offset": offset, "next_offset": None}
+    acct_ids = {a["account_id"] for a in apps}
+    accounts = {a["id"]: a for a in q("select id, email, tier, is_test from accounts where id in (" + ",".join("?" * len(acct_ids)) + ")", list(acct_ids))}
+    app_names = [a["name"] for a in apps]
+    placeholders = ",".join("?" * len(app_names))
+    domains = q(f"select domain, app, verified from domains where app in ({placeholders})", app_names)
     domains_by_app = {}
     for d in domains:
         domains_by_app.setdefault(d["app"], []).append(d)
-    app_names = {a["name"] for a in apps}
     last_deploy = {}
-    for r in q("select app, max(created) as latest from releases group by app"):
-        if r["app"] in app_names:
-            last_deploy[r["app"]] = r["latest"]
-    inst = q("select app, count(*) as cnt from instances where status='running' group by app")
-    inst_counts = {i["app"]: i["cnt"] for i in inst if i["app"] in app_names}
+    for r in q(f"select app, max(created) as latest from releases where app in ({placeholders}) and status='deployed' group by app", app_names):
+        last_deploy[r["app"]] = r["latest"]
+    inst = q(f"select app, count(*) as cnt from instances where status='running' and app in ({placeholders}) group by app", app_names)
+    inst_counts = {i["app"]: i["cnt"] for i in inst}
     for a in apps:
         a["instance_count"] = inst_counts.get(a["name"], 0)
     last_active = {app: controller.M.last.get(app) for app in app_names if controller.M.last.get(app)}
-    rows = [_app_row(a, accounts, domains_by_app, last_deploy, last_active) for a in apps]
-    status_counts = {}
-    for a in apps:
-        st = a.get("status") or "unknown"
-        status_counts[st] = status_counts.get(st, 0) + 1
-    running_count = sum(1 for a in apps if a.get("status") == "running")
+    rows = [_app_row(a, accounts, domains_by_app, last_deploy, last_active, url_domain, default_region) for a in apps]
+    next_offset = offset + limit if offset + limit < total else None
     return {
         "apps": rows,
-        "total": len(rows),
-        "running": running_count,
-        "by_status": status_counts,
+        "total": total,
+        "running": running,
+        "by_status": by_status,
+        "limit": limit,
+        "offset": offset,
+        "next_offset": next_offset,
     }
