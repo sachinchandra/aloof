@@ -35,7 +35,7 @@ jobs:
         run: |
           pytest tests/test_unit.py tests/test_phase1.py tests/test_devx.py tests/test_www.py \
             tests/test_mcp_tools_v2.py tests/test_mcp_oauth.py tests/test_billing_exempt.py \
-            tests/test_uncap_wake.py -v \
+            tests/test_uncap_wake.py tests/test_admin_apps.py -v \
             --ignore=tests/test_node_lifecycle.py \
             --ignore=tests/test_private_sources.py \
             --ignore=tests/test_offsite.py \
