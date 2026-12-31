@@ -240,3 +240,77 @@ def promo_eligibility_view(account_id, client=None):
     a = _acct(account_id)
     try: return {"account_id": account_id, "email": a["email"]} | prior_paid(a, client)
     except RuntimeError as e: raise HTTPException(503, f"Stripe unavailable: {e}")
+
+# ---- admin apps listing ----
+def _app_row(app, accounts, domains_by_app, last_deploy, last_active):
+    """Build a single app row for the admin apps listing."""
+    from .crypto import load_spec
+    from .plans import PLANS, PG_PLANS
+    acct = accounts.get(app["account_id"]) or {}
+    spec = load_spec(app.get("spec") or "{}")
+    plan = spec.get("plan", "shared-1x-256mb")
+    plan_info = PLANS.get(plan) or PG_PLANS.get(plan) or {}
+    plan_label = f"{plan}"
+    if plan_info.get("vcpu") and plan_info.get("memory_mb"):
+        plan_label = f"{plan} ({plan_info['vcpu']}vCPU/{plan_info['memory_mb']}MB)"
+    app_domains = domains_by_app.get(app["name"]) or []
+    public_url = f"https://{app['name']}.aloof.si"
+    custom_domains = [d["domain"] for d in app_domains if d.get("verified")]
+    return {
+        "account_id": app["account_id"],
+        "account_email": acct.get("email"),
+        "account_tier": acct.get("tier") or "free",
+        "is_test": bool(acct.get("is_test")),
+        "app_name": app["name"],
+        "public_url": public_url,
+        "custom_domains": custom_domains,
+        "status": app.get("status"),
+        "plan": plan_label,
+        "instance_count": app.get("instance_count") or 0,
+        "region": app.get("region") or "nbg1",
+        "created_at": app.get("created"),
+        "last_deploy_at": last_deploy.get(app["name"]),
+        "last_active_at": last_active.get(app["name"]),
+    }
+
+@R.get("/v1/admin/apps")
+def admin_apps_list(account_id: int = None, status: str = None, include_test: bool = True, _=Depends(www.require_admin)):
+    """List all apps across all accounts for the admin dashboard."""
+    from . import controller
+    apps = q("select name, account_id, spec, status, region, created, updated from apps where status != 'destroyed' order by account_id, name")
+    if account_id is not None:
+        apps = [a for a in apps if a["account_id"] == account_id]
+    if status:
+        apps = [a for a in apps if a.get("status") == status]
+    acct_ids = {a["account_id"] for a in apps}
+    accounts = {a["id"]: a for a in q("select id, email, tier, is_test from accounts") if a["id"] in acct_ids}
+    if not include_test:
+        test_ids = {aid for aid, a in accounts.items() if a.get("is_test")}
+        apps = [a for a in apps if a["account_id"] not in test_ids]
+        accounts = {k: v for k, v in accounts.items() if not v.get("is_test")}
+    domains = q("select domain, app, verified from domains")
+    domains_by_app = {}
+    for d in domains:
+        domains_by_app.setdefault(d["app"], []).append(d)
+    app_names = {a["name"] for a in apps}
+    last_deploy = {}
+    for r in q("select app, max(created) as latest from releases group by app"):
+        if r["app"] in app_names:
+            last_deploy[r["app"]] = r["latest"]
+    inst = q("select app, count(*) as cnt from instances where status='running' group by app")
+    inst_counts = {i["app"]: i["cnt"] for i in inst if i["app"] in app_names}
+    for a in apps:
+        a["instance_count"] = inst_counts.get(a["name"], 0)
+    last_active = {app: controller.M.last.get(app) for app in app_names if controller.M.last.get(app)}
+    rows = [_app_row(a, accounts, domains_by_app, last_deploy, last_active) for a in apps]
+    status_counts = {}
+    for a in apps:
+        st = a.get("status") or "unknown"
+        status_counts[st] = status_counts.get(st, 0) + 1
+    running_count = sum(1 for a in apps if a.get("status") == "running")
+    return {
+        "apps": rows,
+        "total": len(rows),
+        "running": running_count,
+        "by_status": status_counts,
+    }
