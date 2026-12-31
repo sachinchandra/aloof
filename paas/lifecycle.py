@@ -38,7 +38,6 @@ def render(kind, a, api_key=None):
         d = utm(f"{_base()}/dashboard", "e1"); subj = "Welcome to Aloof"
         bullets = ["Free is $0, includes $1/mo of usage, and pauses your apps instead of billing you.",
                    "Hobby is $5/mo and includes $5 of usage. Everything bills per second.",
-                   "First-time customers get their first month of Hobby free with code FIRST1 (then $5/mo, cancel anytime).",
                    "Apps run in Nuremberg, Germany."]
         key_t = ["", "Your API key (shown once, copy it somewhere safe):", api_key, ""] if api_key else []
         key_h = [S("Your API key. We only show it once, so copy it somewhere safe."), C(api_key)] if api_key else []
@@ -61,11 +60,11 @@ def render(kind, a, api_key=None):
         d = utm(f"{_base()}/dashboard", "e3"); m = utm(f"{_base()}/docs/mcp", "e3"); subj = "Two things most people miss on Aloof"
         t = [hi, "", "Two features worth trying:", "", "Deploy from your AI editor. Aloof has an MCP server, so you can deploy and manage apps straight from Claude or Cursor using a scoped token you can revoke any time.", f"How: {m}", "",
              "Managed Postgres from $2.99/mo. Add a database next to your app instead of wiring up another provider.", f"Your dashboard: {d}", "",
-             "Reminder: FIRST1 gets first-time customers their first month of Hobby free (then $5/mo, cancel anytime).", "", "Questions? Just reply.", "", "Sachin"]
+             "Questions? Just reply.", "", "Sachin"]
         h = [P(e(hi)), P("Two features worth trying:"),
              P(f"<b>Deploy from your AI editor.</b> Aloof has an MCP server, so you can deploy and manage apps straight from Claude or Cursor using a scoped token you can revoke any time. <a href='{e(m, True)}' class=lnk>How it works</a>"),
              P("<b>Managed Postgres from $2.99/mo.</b> Add a database next to your app instead of wiring up another provider."), B("Open your dashboard", d),
-             P("Reminder: FIRST1 gets first-time customers their first month of Hobby free (then $5/mo, cancel anytime)."), P("Questions? Just reply."), P("Sachin")]
+             P("Questions? Just reply."), P("Sachin")]
     else: raise ValueError(kind)
     return subj, "\n".join(t) + f"\n\n--\n{reason} Unsubscribe: {un}\n{emailkit.LEGAL}\n", emailkit.render(subj, h, reason, subj, unsub=un)
 
