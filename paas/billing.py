@@ -207,9 +207,12 @@ def burn_cents_hr(acct, now=None):
     hrs = max(1.0, (now - max(since, created)) / 3600.0)
     return max(0.0, float(r["s"] or 0)) / hrs
 def runway(acct, now=None):
-    """Estimated hours of prepaid credit left at the current burn rate. level: ok | warn (<~3 days) | critical (<24h) | suspended | free."""
+    """Estimated hours of prepaid credit left at the current burn rate. level: ok | warn (<~3 days) | critical (<24h) | suspended | free | exempt."""
     from .plans import TIERS
-    a = q("select credit_cents, tier, lowbal_alerts, lowbal_threshold_usd from accounts where id=?", (acct,), one=True) or {}
+    a = q("select credit_cents, tier, lowbal_alerts, lowbal_threshold_usd, billing_exempt from accounts where id=?", (acct,), one=True) or {}
+    if a.get("billing_exempt"):
+        return {"credit_usd": usd(a.get("credit_cents") or 0), "burn_usd_hr": 0, "burn_usd_day": 0,
+                "hours_left": None, "level": "exempt", "suspended_apps": 0, "alerts": False, "threshold_usd": None, "below_threshold": False}
     tier = TIERS.get(a.get("tier") or "free", TIERS["free"]); bal = float(a.get("credit_cents") or 0)
     susp = (q("select count(*) as n from apps where account_id=? and status='suspended'", (acct,), one=True) or {}).get("n", 0)
     burn = burn_cents_hr(acct, now); hours = (bal / burn) if burn > 0 and bal > 0 else (0.0 if bal <= 0 and burn > 0 else None)
