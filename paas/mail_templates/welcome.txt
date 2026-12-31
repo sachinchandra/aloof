@@ -11,8 +11,6 @@ Get your first app running:
 1. Open your dashboard: {dashboard_url}
 2. Follow the quickstart: {docs_url}
 
-Want to try Hobby? Enter FIRST1 in the promotion code field at checkout for your first month free (first-time customers only).
-
 If anything breaks or confuses you, just reply to this email. It comes straight to me.
 
 Sachin

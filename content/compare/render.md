@@ -28,4 +28,3 @@ Render is the better pick if you need a team workspace, a CDN for static sites, 
 ## Aloof pricing
 Free costs $0 and is hard-capped at $1 of usage a month. Hobby is $5/mo and Pro $20/mo (single seat), and the plan fee comes back as included usage. Apps start at $1.99/mo always-on and Postgres at $2.99/mo. Full list on the [pricing page](https://www.aloof.si/pricing?utm_source=aloof_compare_render&utm_medium=referral&utm_campaign=agent_discovery_w44).
 
-First-time customers get their first month of Hobby free with code FIRST1 (then $5/mo, cancel anytime).
