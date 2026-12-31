@@ -384,7 +384,7 @@ def test_admin_apps_sql_filters_in_query(owner_session):
 
 
 def test_admin_apps_accounts_list_in_response(owner_session):
-    """Response includes full accounts list for dropdown population."""
+    """Response includes full accounts list when include_accounts=1."""
     n = time.time_ns()
     real_email = f"acct{n}@realco.io"
     ra = _reg_no_login(real_email)
@@ -392,7 +392,10 @@ def test_admin_apps_accounts_list_in_response(owner_session):
     q("insert into apps(name,account_id,spec,status,region,created,updated) values(?,?,?,?,?,?,?)",
       (f"acctapp{n}", ra["id"], '{"plan":"shared-1x-512mb"}', "running", "nbg1", now, now))
     try:
-        r = owner_session.get("/v1/admin/apps")
+        r_no_accts = owner_session.get("/v1/admin/apps")
+        j_no = r_no_accts.json()
+        assert "accounts" not in j_no
+        r = owner_session.get("/v1/admin/apps?include_accounts=1")
         j = r.json()
         assert "accounts" in j
         assert isinstance(j["accounts"], list)
@@ -402,6 +405,34 @@ def test_admin_apps_accounts_list_in_response(owner_session):
         assert acct is not None
         assert acct["email"] == real_email
         assert "is_test" in acct
+    finally:
+        q("delete from apps where name like ?", (f"%{n}",))
+
+
+def test_admin_apps_accounts_excludes_test_when_filtered(owner_session):
+    """Accounts list excludes test accounts when include_test=false."""
+    n = time.time_ns()
+    real_email = f"real{n}@realco.io"
+    test_email = f"test{n}@example.com"
+    ra = _reg_no_login(real_email)
+    ta = _reg_no_login(test_email)
+    assert ta["is_test"] == 1 and not ra["is_test"]
+    now = time.time()
+    q("insert into apps(name,account_id,spec,status,region,created,updated) values(?,?,?,?,?,?,?)",
+      (f"rapp{n}", ra["id"], '{"plan":"shared-1x-512mb"}', "running", "nbg1", now, now))
+    q("insert into apps(name,account_id,spec,status,region,created,updated) values(?,?,?,?,?,?,?)",
+      (f"tapp{n}", ta["id"], '{"plan":"shared-1x-512mb"}', "running", "nbg1", now, now))
+    try:
+        r_all = owner_session.get("/v1/admin/apps?include_accounts=1&include_test=true")
+        j_all = r_all.json()
+        all_ids = {a["id"] for a in j_all["accounts"]}
+        assert ra["id"] in all_ids
+        assert ta["id"] in all_ids
+        r_no_test = owner_session.get("/v1/admin/apps?include_accounts=1&include_test=false")
+        j_no_test = r_no_test.json()
+        no_test_ids = {a["id"] for a in j_no_test["accounts"]}
+        assert ra["id"] in no_test_ids
+        assert ta["id"] not in no_test_ids
     finally:
         q("delete from apps where name like ?", (f"%{n}",))
 

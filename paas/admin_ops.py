@@ -286,6 +286,7 @@ def _app_row(app, accounts, domains_by_app, last_deploy, last_active, url_domain
 
 @R.get("/v1/admin/apps")
 def admin_apps_list(account_id: int = None, status: str = None, include_test: bool = True,
+                    include_accounts: bool = False,
                     limit: int = Query(default=100, ge=1, le=500),
                     offset: int = Query(default=0, ge=0, le=1_000_000),
                     _=Depends(www.require_admin)):
@@ -315,13 +316,18 @@ def admin_apps_list(account_id: int = None, status: str = None, include_test: bo
     by_status = {r["status"]: r["cnt"] for r in status_agg if r["status"]}
     running_row = q(f"select count(*) as cnt from apps where {where_clause} and status='running'", params, one=True)
     running = running_row["cnt"] if running_row else 0
-    all_accounts = q("select distinct a.id, a.email, a.is_test from accounts a inner join apps p on p.account_id=a.id where p.status!='destroyed' order by a.email")
+    acct_list = None
+    if include_accounts:
+        acct_where = "p.status!='destroyed'" + ("" if include_test else " and a.is_test=0")
+        all_accounts = q(f"select distinct a.id, a.email, a.is_test from accounts a inner join apps p on p.account_id=a.id where {acct_where} order by a.email")
+        acct_list = [{"id": a["id"], "email": a["email"], "is_test": bool(a["is_test"])} for a in all_accounts]
     apps = q(f"select name, account_id, spec, status, region, created, updated from apps where {where_clause} order by account_id, name limit ? offset ?",
              params + [limit, offset])
+    base = {"total": total, "running": running, "by_status": by_status, "limit": limit, "offset": offset}
+    if acct_list is not None:
+        base["accounts"] = acct_list
     if not apps:
-        return {"apps": [], "total": total, "running": running, "by_status": by_status,
-                "limit": limit, "offset": offset, "next_offset": None,
-                "accounts": [{"id": a["id"], "email": a["email"], "is_test": bool(a["is_test"])} for a in all_accounts]}
+        return {"apps": [], **base, "next_offset": None}
     acct_ids = {a["account_id"] for a in apps}
     accounts = {a["id"]: a for a in q("select id, email, tier, is_test from accounts where id in (" + ",".join("?" * len(acct_ids)) + ")", list(acct_ids))}
     app_names = [a["name"] for a in apps]
@@ -340,13 +346,4 @@ def admin_apps_list(account_id: int = None, status: str = None, include_test: bo
     last_active = {app: controller.M.last.get(app) for app in app_names if controller.M.last.get(app)}
     rows = [_app_row(a, accounts, domains_by_app, last_deploy, last_active, url_domain, default_region) for a in apps]
     next_offset = offset + limit if offset + limit < total else None
-    return {
-        "apps": rows,
-        "total": total,
-        "running": running,
-        "by_status": by_status,
-        "limit": limit,
-        "offset": offset,
-        "next_offset": next_offset,
-        "accounts": [{"id": a["id"], "email": a["email"], "is_test": bool(a["is_test"])} for a in all_accounts],
-    }
+    return {"apps": rows, **base, "next_offset": next_offset}

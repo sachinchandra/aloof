@@ -378,14 +378,15 @@ def metrics():
     from . import api, billing, offsite
     test = _ids_test(); now = time.time(); mk = billing.month_key(now)
     m0 = time.mktime(time.strptime(mk + "-01", "%Y-%m-%d"))
-    accts = [a for a in q("select id,email,tier,created,credit_cents,stripe_subscription,is_test,is_admin from accounts") if a["id"] not in test]
+    accts = [a for a in q("select id,email,tier,created,credit_cents,stripe_subscription,is_test,is_admin,billing_exempt from accounts") if a["id"] not in test]
     real = {a["id"] for a in accts}
     tiers = {t: 0 for t in TIERS}
     for a in accts: tiers[a["tier"] or "free"] = tiers.get(a["tier"] or "free", 0) + 1
     paid = q("""select distinct id from (select account_id as id from stripe_sessions where status='paid'
       union select id from accounts where stripe_subscription is not null and stripe_subscription != ''
       union select account_id as id from payments where status='paid') t""")
-    n_paid = len({r["id"] for r in paid} & real); goal = _plans.GPU_UNLOCK_PAID_CUSTOMERS
+    exempt_or_admin = {a["id"] for a in accts if a.get("billing_exempt") or a.get("is_admin")}
+    n_paid = len({r["id"] for r in paid} & real - exempt_or_admin); goal = _plans.GPU_UNLOCK_PAID_CUSTOMERS
     money = revenue(real, now, m0)
     all_apps = [a for a in q("select name,account_id,spec,status,created,error,updated from apps") if a["account_id"] in real]
     apps = [a for a in all_apps if a["status"] != "destroyed"]

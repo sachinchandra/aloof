@@ -1,7 +1,7 @@
 """Per-account lifetime billing exemption: no debit/suspend/cap, past-due no-op, admin toggle. Test fixtures only."""
 import time
 from fastapi.testclient import TestClient
-from paas import api, billing, engine, promo_policy as P, crypto
+from paas import api, billing, engine, promo_policy as P, crypto, www
 from paas.db import q
 from test_unit import _acct_client, _stripe_ev
 from test_admin_stages import owner2fa, _real, CS
@@ -145,3 +145,53 @@ def test_past_due_does_not_block_exempt_but_suspended_still_does(monkeypatch):
     assert not engine.past_due_limited(a["id"]) and not engine.account_active(a["id"])
     with __import__("pytest").raises(PermissionError, match="suspended"):
         engine.deploy(a["id"], {"name": "be-gate-app", "plan": "shared-1x-256mb", "source": {"image": "x"}})
+
+
+def test_runway_returns_exempt_level_for_billing_exempt():
+    """runway() returns level 'exempt' for billing_exempt accounts, never 'warn'/'critical'/'suspended'."""
+    a = engine.create_account(f"be-rw-{time.time_ns()}@example.in")
+    q("update accounts set credit_cents=0, tier='hobby', billing_exempt=1 where id=?", (a["id"],))
+    rw = billing.runway(a["id"])
+    assert rw["level"] == "exempt"
+    assert rw["suspended_apps"] == 0
+    assert rw["alerts"] is False
+    assert rw["below_threshold"] is False
+    b = engine.create_account(f"be-rw-on-{time.time_ns()}@example.in")
+    q("update accounts set credit_cents=0, tier='hobby', billing_exempt=0 where id=?", (b["id"],))
+    rw2 = billing.runway(b["id"])
+    assert rw2["level"] in ("ok", "warn", "critical", "suspended", "free")
+    assert rw2["level"] != "exempt"
+
+
+def test_paid_customers_excludes_billing_exempt_and_admin():
+    """paid_customers counter excludes billing_exempt and is_admin accounts (www.metrics is used by admin dashboard)."""
+    a = engine.create_account(f"be-paid-{time.time_ns()}@payer.dev")
+    q("insert into stripe_sessions(id,account_id,kind,status,created,updated) values(?,?,?,?,?,?)",
+      (f"cs_be_paid_{a['id']}", a["id"], "topup", "paid", time.time(), time.time()))
+    base = www.metrics()["paid_customers"]
+    q("update accounts set billing_exempt=1 where id=?", (a["id"],))
+    assert www.metrics()["paid_customers"] == base - 1
+    q("update accounts set billing_exempt=0, is_admin=1 where id=?", (a["id"],))
+    assert www.metrics()["paid_customers"] == base - 1
+    q("update accounts set is_admin=0 where id=?", (a["id"],))
+    assert www.metrics()["paid_customers"] == base
+
+
+def test_put_billing_tier_no_charge_for_exempt():
+    """PUT /v1/billing/tier skips wallet debit for billing_exempt accounts."""
+    c = _acct_client(f"be-tier-{time.time_ns()}@example.com")
+    aid = c.get("/v1/auth/me").json()["id"]
+    q("update accounts set credit_cents=10000, tier='free', billing_exempt=1 where id=?", (aid,))
+    credit0 = q("select credit_cents from accounts where id=?", (aid,), one=True)["credit_cents"]
+    r = c.put("/v1/billing/tier", json={"tier": "hobby"})
+    assert r.status_code == 200 and r.json()["tier"] == "hobby"
+    credit1 = q("select credit_cents from accounts where id=?", (aid,), one=True)["credit_cents"]
+    assert credit1 == credit0
+    tier = q("select tier from accounts where id=?", (aid,), one=True)["tier"]
+    assert tier == "hobby"
+    q("update accounts set billing_exempt=0 where id=?", (aid,))
+    q("update accounts set tier='free' where id=?", (aid,))
+    r2 = c.put("/v1/billing/tier", json={"tier": "hobby"})
+    assert r2.status_code == 200
+    credit2 = q("select credit_cents from accounts where id=?", (aid,), one=True)["credit_cents"]
+    assert credit2 < credit0
