@@ -1,7 +1,7 @@
 """Per-account lifetime billing exemption: no debit/suspend/cap, past-due no-op, admin toggle. Test fixtures only."""
 import time
 from fastapi.testclient import TestClient
-from paas import api, billing, engine, promo_policy as P, crypto
+from paas import api, billing, engine, promo_policy as P, crypto, www
 from paas.db import q
 from test_unit import _acct_client, _stripe_ev
 from test_admin_stages import owner2fa, _real, CS
@@ -164,18 +164,17 @@ def test_runway_returns_exempt_level_for_billing_exempt():
 
 
 def test_paid_customers_excludes_billing_exempt_and_admin():
-    """paid_customers counter excludes billing_exempt and is_admin accounts."""
-    from paas import www
+    """paid_customers counter excludes billing_exempt and is_admin accounts (www.metrics is used by admin dashboard)."""
     a = engine.create_account(f"be-paid-{time.time_ns()}@payer.dev")
     q("insert into stripe_sessions(id,account_id,kind,status,created,updated) values(?,?,?,?,?,?)",
       (f"cs_be_paid_{a['id']}", a["id"], "topup", "paid", time.time(), time.time()))
-    base = api.paid_customers()
+    base = www.metrics()["paid_customers"]
     q("update accounts set billing_exempt=1 where id=?", (a["id"],))
-    assert api.paid_customers() == base - 1
+    assert www.metrics()["paid_customers"] == base - 1
     q("update accounts set billing_exempt=0, is_admin=1 where id=?", (a["id"],))
-    assert api.paid_customers() == base - 1
+    assert www.metrics()["paid_customers"] == base - 1
     q("update accounts set is_admin=0 where id=?", (a["id"],))
-    assert api.paid_customers() == base
+    assert www.metrics()["paid_customers"] == base
 
 
 def test_put_billing_tier_no_charge_for_exempt():

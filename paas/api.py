@@ -985,13 +985,13 @@ def admin_edge_routes():
     return remote.edge_routes()
 def paid_customers():
     """Accounts that have actually paid us: a paid Stripe top-up/invoice, an active subscription, or a paid Razorpay order.
-    Excludes billing_exempt and is_admin accounts (owner's free-for-life account)."""
+    Excludes is_test, billing_exempt and is_admin accounts (consistent with www.metrics)."""
     return q("""select count(distinct t.id) as c from (
       select account_id as id from stripe_sessions where status='paid'
       union select id from accounts where stripe_subscription is not null and stripe_subscription != ''
       union select account_id as id from payments where status='paid') t
       join accounts a on a.id = t.id
-      where coalesce(a.billing_exempt, 0) = 0 and coalesce(a.is_admin, 0) = 0""", one=True)["c"]
+      where coalesce(a.is_test, 0) = 0 and coalesce(a.billing_exempt, 0) = 0 and coalesce(a.is_admin, 0) = 0""", one=True)["c"]
 from . import www
 @app.get("/v1/admin/metrics", dependencies=[Depends(www.require_admin_or_token)])
 def admin_metrics():
