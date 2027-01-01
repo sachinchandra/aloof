@@ -3,6 +3,7 @@ import os, json, math, time, threading, urllib.request, urllib.error, logging
 from .db import q, event
 from . import engine, lb
 from .drivers import get_drivers
+from .capacity import PlatformAtCapacity
 log = logging.getLogger("paas.controller")
 class Metrics:
     def __init__(self): self.inflight = {}; self.peak = {}; self.last = {}; self.reqs = {}; self.lock = threading.Lock()
@@ -16,6 +17,7 @@ class Metrics:
         with self.lock: p = self.peak.get(app, 0); self.peak[app] = self.inflight.get(app, 0); return p
 M = Metrics()
 _low_since = {}; _cold = {}
+_capacity_warned = {}  # app -> timestamp of last PlatformAtCapacity warning (rate-limit to once per ~60s)
 def cold_start(app):
     """Called by the proxy when an autoscaled app has 0 instances. Blocks until one instance is ready."""
     with _cold.setdefault(app, threading.Lock()):
@@ -27,32 +29,54 @@ def cold_start(app):
             if billing.plan_blocked(ap["account_id"], load_spec(ap["spec"]), app): return False
         t = time.time(); engine.scale(app, 1, reason="cold start"); event(app, f"cold start took {time.time()-t:.2f}s")
         return bool(q("select 1 from instances where app=? and status='running'", (app,), one=True))
+_CAPACITY_WARN_INTERVAL = 60  # rate-limit PlatformAtCapacity warnings to once per app per ~60s
+def _autoscale_app(a):
+    """Process autoscale logic for a single app. May raise exceptions which are caught by autoscale_tick."""
+    spec = json.loads(a["spec"]); cfg = spec.get("autoscale")
+    if not cfg: return
+    name = a["name"]; insts = q("select * from instances where app=? and status='running'", (name,)); cur = len(insts)
+    peak = M.take_peak(name); cpu = None; want = math.ceil(peak / cfg["target_concurrency"]) if peak else 0
+    if cfg.get("cpu_percent") and insts:
+        drv = get_drivers()[insts[0]["provider"]]
+        cpu = sum(drv.cpu_percent(i["id"]) for i in insts) / cur
+        if cpu > cfg["cpu_percent"]: want = max(want, cur + 1)
+        elif cpu > cfg["cpu_percent"] * 0.6: want = max(want, cur)
+    M.last.setdefault(name, time.time())
+    # idle is measured from the later of the last request and the last deploy/scale change, so a redeployed app
+    # doesn't scale to zero immediately because its pre-deploy traffic is old
+    busy = M.inflight.get(name, 0) > 0; idle = 0 if busy else time.time() - max(M.last[name], a.get("updated") or 0)
+    if cfg["min"] > 0: floor = cfg["min"]
+    elif busy or idle < cfg["idle_seconds"]: floor = 1 if cur else 0
+    else: floor = 0
+    want = max(floor, min(want, cfg["max"]))
+    if want > cur: _low_since.pop(name, None); engine.scale(name, want, reason=f"autoscale up: peak={peak}" + (f" cpu={cpu:.0f}%" if cpu is not None else ""))
+    elif want < cur:
+        s = _low_since.setdefault(name, time.time())
+        if want == 0 or time.time() - s >= 15:      # 15s scale-down cooldown
+            _low_since.pop(name, None)
+            engine.scale(name, want, reason=("scale-to-zero: idle %ds" % idle) if want == 0 else f"autoscale down: peak={peak}" + (f" cpu={cpu:.0f}%" if cpu is not None else ""))
+    else: _low_since.pop(name, None)
+
 def autoscale_tick():
     for a in q("select name, spec, status, updated from apps where status in ('running','idle')"):
-        spec = json.loads(a["spec"]); cfg = spec.get("autoscale")
-        if not cfg: continue
-        name = a["name"]; insts = q("select * from instances where app=? and status='running'", (name,)); cur = len(insts)
-        peak = M.take_peak(name); cpu = None; want = math.ceil(peak / cfg["target_concurrency"]) if peak else 0
-        if cfg.get("cpu_percent") and insts:
-            drv = get_drivers()[insts[0]["provider"]]
-            cpu = sum(drv.cpu_percent(i["id"]) for i in insts) / cur
-            if cpu > cfg["cpu_percent"]: want = max(want, cur + 1)
-            elif cpu > cfg["cpu_percent"] * 0.6: want = max(want, cur)
-        M.last.setdefault(name, time.time())
-        # idle is measured from the later of the last request and the last deploy/scale change, so a redeployed app
-        # doesn't scale to zero immediately because its pre-deploy traffic is old
-        busy = M.inflight.get(name, 0) > 0; idle = 0 if busy else time.time() - max(M.last[name], a.get("updated") or 0)
-        if cfg["min"] > 0: floor = cfg["min"]
-        elif busy or idle < cfg["idle_seconds"]: floor = 1 if cur else 0
-        else: floor = 0
-        want = max(floor, min(want, cfg["max"]))
-        if want > cur: _low_since.pop(name, None); engine.scale(name, want, reason=f"autoscale up: peak={peak}" + (f" cpu={cpu:.0f}%" if cpu is not None else ""))
-        elif want < cur:
-            s = _low_since.setdefault(name, time.time())
-            if want == 0 or time.time() - s >= 15:      # 15s scale-down cooldown
-                _low_since.pop(name, None)
-                engine.scale(name, want, reason=("scale-to-zero: idle %ds" % idle) if want == 0 else f"autoscale down: peak={peak}" + (f" cpu={cpu:.0f}%" if cpu is not None else ""))
-        else: _low_since.pop(name, None)
+        try:
+            _autoscale_app(a)
+        except PlatformAtCapacity as e:
+            name = a.get("name", "?")
+            now = time.time()
+            last_warn = _capacity_warned.get(name, 0)
+            if now - last_warn >= _CAPACITY_WARN_INTERVAL:
+                try:
+                    spec = json.loads(a.get("spec") or "{}")
+                    cur = len(q("select 1 from instances where app=? and status='running'", (name,)))
+                    want = spec.get("autoscale", {}).get("max", "?")
+                    log.warning("autoscale %s: PlatformAtCapacity (cur=%s, requested up to %s): %s", name, cur, want, e)
+                except Exception:
+                    log.warning("autoscale %s: PlatformAtCapacity: %s", name, e)
+                _capacity_warned[name] = now
+        except Exception:
+            name = a.get("name", "?")
+            log.exception("autoscale %s", name)
 _fails = {}; _hlock = threading.Lock()
 def health_tick():
     if not _hlock.acquire(blocking=False): return   # one health pass at a time (loop + edge retry)
