@@ -50,6 +50,50 @@ live: https://my-{slug}.aloof.si/</pre>
 <h2>Notes for {n}</h2><p>{notes}</p>
 <h2>Next</h2><ul><li><a href="/docs/config">aloof.toml reference</a></li><li><a href="/docs/github">Deploy from GitHub, previews per PR</a></li><li><a href="/docs/ci">Deploy from CI with a scoped token</a></li></ul>"""
 
+import os, re, html as _html
+GUIDES_DIR = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "content", "guides")
+TEMPLATE_GUIDES = {
+ "pocketbase": ("PocketBase", "template", "One-click template: SQLite, auth, file storage and an admin UI."),
+ "uptime-kuma": ("Uptime Kuma", "template", "One-click template: self-hosted uptime monitoring with status pages."),
+}
+def template_guide_md(slug):
+    if slug not in TEMPLATE_GUIDES: return None
+    path = os.path.join(GUIDES_DIR, f"{slug}.md")
+    if not os.path.isfile(path): return None
+    return open(path, encoding="utf-8").read()
+def _guide_inline(s):
+    s = _html.escape(s, quote=False)
+    s = re.sub(r"`([^`]+)`", r"<code>\1</code>", s)
+    s = re.sub(r"\*\*([^*]+)\*\*", r"<b>\1</b>", s)
+    s = re.sub(r"\[([^\]]+)\]\((https?://[^)\s]+|/[^)\s]+)\)",
+               lambda m: f'<a href="{_html.escape(m[2], quote=True)}">{m[1]}</a>', s)
+    return re.sub(r"(?<![\"=>])(https?://[^\s<)]*[^\s<).,;:!?'])", r'<a href="\1">\1</a>', s)
+def template_guide_html(slug):
+    md = template_guide_md(slug)
+    if md is None: return None
+    out, lines, i = [], md.splitlines(), 0
+    while i < len(lines):
+        l = lines[i]
+        if l.strip().startswith("```"):
+            buf = []
+            i += 1
+            while i < len(lines) and not lines[i].strip().startswith("```"):
+                buf.append(lines[i]); i += 1
+            i += 1
+            out.append("<pre>" + _html.escape("\n".join(buf), quote=False) + "</pre>")
+            continue
+        if l.startswith("- "):
+            items = []
+            while i < len(lines) and lines[i].startswith("- "):
+                items.append(f"<li>{_guide_inline(lines[i][2:])}</li>"); i += 1
+            out.append("<ul>" + "".join(items) + "</ul>"); continue
+        if l.startswith("### "): out.append(f"<h3>{_guide_inline(l[4:])}</h3>")
+        elif l.startswith("## "): out.append(f"<h2>{_guide_inline(l[3:])}</h2>")
+        elif l.startswith("# "): pass
+        elif l.strip(): out.append(f"<p>{_guide_inline(l)}</p>")
+        i += 1
+    return "\n".join(out)
+
 # from `git log` of this repository; dates are commit dates
 CHANGELOG = [
  ("2026-10-13", "Website: blog, guides, changelog, regions, status history and owner dashboard", ["Server-side uptime checks for www, API and MCP every minute, with 90-day history on /status.", "Regions page with live and planned locations and a waitlist per region.", "RSS feed, sitemap, OpenGraph images."]),

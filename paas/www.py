@@ -8,7 +8,7 @@ from .db import q
 from .plans import PLANS, TIERS
 from . import plans as _plans
 from .www_blog import posts as _posts
-from .www_content import GUIDES, guide_html, CHANGELOG, ARCHES, LIVE_REGIONS, SOON_REGIONS, ABOUT, SECURITY
+from .www_content import GUIDES, guide_html, TEMPLATE_GUIDES, template_guide_html, template_guide_md, CHANGELOG, ARCHES, LIVE_REGIONS, SOON_REGIONS, ABOUT, SECURITY
 log = logging.getLogger("www"); R = APIRouter()
 ROOT = os.path.dirname(os.path.dirname(__file__)); SITE = site.SITE
 ADMIN_EMAIL = os.environ.get("PAAS_ADMIN_EMAIL", "sachin@aloof.si").lower()
@@ -52,14 +52,31 @@ def rss():
 @R.get("/guides", response_class=HTMLResponse)
 def guides_index():
     cards = "".join(f"<a class='card reveal post-card' href='/guides/{k}'><div class=meta><span class=tag>{v[1]}</span></div><h3>{v[0]}</h3><p>Detected from {v[2]}. {('Release command: <code>' + v[4] + '</code>.') if v[4] else ''}</p><span class=more>Open guide →</span></a>" for k, v in GUIDES.items())
-    return render("/guides", "Framework guides · Aloof", "Quickstarts for FastAPI, Django, Flask, Next.js, Express, Rails, Go and any Docker image.",
-                  shell("Guides", "Framework quickstarts", "Each guide uses <code>aloof launch</code> to generate config, then <code>aloof deploy</code>. Same workflow for every stack.", f"<div class=grid>{cards}</div><p class=muted style='margin-top:28px;max-width:760px'>These guides cover eight stacks. <code>aloof launch</code> also detects Remix, Nuxt, Rust, PHP/Laravel, Java (Maven/Gradle), Elixir/Phoenix and static sites and writes a Dockerfile for them; until they have their own guide, follow the Docker guide above after running <code>aloof launch</code>. See <a href='/docs/deploy'>Deploying apps</a>.</p>"), og="guides")
+    tcards = "".join(f"<a class='card reveal post-card' href='/guides/{k}'><div class=meta><span class=tag>{v[1]}</span></div><h3>{v[0]}</h3><p>{v[2]}</p><span class=more>Open guide →</span></a>" for k, v in TEMPLATE_GUIDES.items())
+    inner = (f"<div class=grid>{cards}</div>"
+             f"<p class=muted style='margin-top:28px;max-width:760px'>These guides cover eight stacks. <code>aloof launch</code> also detects Remix, Nuxt, Rust, PHP/Laravel, Java (Maven/Gradle), Elixir/Phoenix and static sites and writes a Dockerfile for them; until they have their own guide, follow the Docker guide above after running <code>aloof launch</code>. See <a href='/docs/deploy'>Deploying apps</a>.</p>"
+             f"<h2 class=t style='margin-top:56px'>One-click templates</h2>"
+             f"<p class=muted style='max-width:760px'>Ready-made open-source apps. Each walkthrough was run on the live platform with <code>aloof deploy --template</code>.</p>"
+             f"<div class=grid style='margin-top:22px'>{tcards}</div>")
+    return render("/guides", "Guides · Aloof", "Quickstarts for FastAPI, Django, Flask, Next.js, Express, Rails, Go and Docker, plus tested PocketBase and Uptime Kuma one-click templates.",
+                  shell("Guides", "Framework quickstarts and one-click templates", "Framework guides use <code>aloof launch</code>, then <code>aloof deploy</code>. Templates use <code>aloof deploy --template</code>.", inner), og="guides")
 GUIDE_ALIASES = {"node": "express", "nodejs": "express", "next": "nextjs", "golang": "go"}
+@R.get("/guides/{slug}.md")
+def template_guide_markdown(slug: str):
+    md = template_guide_md(slug)
+    if md is None: raise HTTPException(404, "no such guide")
+    return Response(md, media_type="text/markdown; charset=utf-8")
 @R.get("/guides/{slug}", response_class=HTMLResponse)
 def guide(slug: str):
     if slug in GUIDE_ALIASES:
         from fastapi.responses import RedirectResponse
         return RedirectResponse(f"/guides/{GUIDE_ALIASES[slug]}", 301)
+    if slug in TEMPLATE_GUIDES:
+        n = TEMPLATE_GUIDES[slug][0]
+        body = template_guide_html(slug)
+        if body is None: raise HTTPException(404, "no such guide")
+        return render(f"/guides/{slug}", f"Deploy {n} · Aloof guides", f"Deploy {n} on Aloof with the one-click template: CLI, what gets created, and the HTTP checks we ran.",
+                      f"<article class='wrap prose' style='max-width:760px;padding:64px 24px 60px'><a class=muted href='/guides'>← Guides</a><h1>Deploy {n}</h1>{body}<p class=muted style='font-size:13px;margin-top:28px'>A plain-text version for AI agents is at <a href='/guides/{slug}.md'>/guides/{slug}.md</a>.</p></article>", og="guides")
     if slug not in GUIDES: raise HTTPException(404, "no such guide")
     n = GUIDES[slug][0]
     return render(f"/guides/{slug}", f"Deploy {n} · Aloof guides", f"Deploy a {n} app to Aloof: aloof launch, aloof.toml, Postgres, deploy.",
@@ -163,10 +180,10 @@ def status_page():
 @R.get("/robots.txt", response_class=PlainTextResponse)
 def robots(): return f"User-agent: *\nAllow: /\nDisallow: /admin\nDisallow: /dashboard\nDisallow: /v1/\nSitemap: {SITE}/sitemap.xml\n"
 def urls():
-    u = ["/", "/pricing", "/docs", "/blog", "/guides", "/examples", "/regions", "/about", "/security", "/status", "/privacy", "/terms", "/compare/fly", "/compare/render"]
+    u = ["/", "/pricing", "/docs", "/blog", "/guides", "/examples", "/regions", "/about", "/security", "/status", "/privacy", "/terms", "/compare/fly", "/compare/render", "/compare/vercel", "/compare/railway", "/compare/heroku"]
     from . import www_changelog
     if www_changelog.PUBLISHED: u.append("/changelog")
-    u += [f"/blog/{p['slug']}" for p in POSTS] + [f"/guides/{k}" for k in GUIDES]
+    u += [f"/blog/{p['slug']}" for p in POSTS] + [f"/guides/{k}" for k in GUIDES] + [f"/guides/{k}" for k in TEMPLATE_GUIDES]
     u += [f"/docs/{k}" for k in ("quickstart", "self-driving", "templates", "self-healing", "cli", "deploy", "config", "private", "github", "ci", "sign-in", "processes", "networking", "mcp")]
     return u
 _GITD = {}
