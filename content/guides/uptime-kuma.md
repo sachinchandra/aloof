@@ -72,8 +72,7 @@ AI assistant (MCP): connect https://mcp.aloof.si/mcp and ask it to deploy the up
 ## Notes
 
 - Open the URL and finish the setup: choose the database and create the admin login.
-- The Free tier allows 1 GB of volumes in total, and this template uses 1 GB.
-- This template needs `shared-1x-512mb`, which is available on Free but leaves no room for a second app.
+- This template uses `shared-1x-512mb` (available on Free) and a 1 GB volume, which is the Free tier's whole volume allowance, so other apps on Free can't add a volume.
 
 ## Afterwards
 
