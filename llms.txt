@@ -88,3 +88,15 @@
 
 ## App contract
 Listen on $PORT (default 8080) over HTTP. Put persistent data on a mounted volume, or use managed Postgres via $DATABASE_URL. (Once GPUs launch, GPU plans expose one NVIDIA GPU via CUDA.)
+
+## Comparisons and guides
+- Aloof vs Fly.io (features only, with sources): https://www.aloof.si/compare/fly (markdown: https://www.aloof.si/compare/fly.md)
+- Aloof vs Render (features only, with sources): https://www.aloof.si/compare/render (markdown: https://www.aloof.si/compare/render.md)
+- Aloof vs Vercel (features only, with sources): https://www.aloof.si/compare/vercel (markdown: https://www.aloof.si/compare/vercel.md)
+- Aloof vs Railway (features only, with sources): https://www.aloof.si/compare/railway (markdown: https://www.aloof.si/compare/railway.md)
+- Aloof vs Heroku (features only, with sources): https://www.aloof.si/compare/heroku (markdown: https://www.aloof.si/compare/heroku.md)
+- Aloof vs Fly.io, Render and Railway (blog): https://www.aloof.si/blog/aloof-vs-fly-render-railway
+- Pricing: https://www.aloof.si/pricing
+- Framework guides: https://www.aloof.si/guides (FastAPI, Django, Flask, Next.js, Node.js/Express, Ruby on Rails, Go, any Docker image: https://www.aloof.si/guides/<fastapi|django|flask|nextjs|express|rails|go|docker>)
+- One-click template guides: https://www.aloof.si/guides/pocketbase (markdown: https://www.aloof.si/guides/pocketbase.md), https://www.aloof.si/guides/uptime-kuma (markdown: https://www.aloof.si/guides/uptime-kuma.md)
+- One-click templates: https://www.aloof.si/templates (PocketBase, n8n, Uptime Kuma, Umami, Vaultwarden, ntfy, linkding: https://www.aloof.si/templates/<id>; list: https://api.aloof.si/v1/templates)

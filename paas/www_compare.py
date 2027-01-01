@@ -5,7 +5,7 @@ from fastapi import APIRouter, HTTPException
 from fastapi.responses import HTMLResponse, Response
 R = APIRouter()
 DIR = os.path.join(os.path.dirname(os.path.dirname(__file__)), "content", "compare")
-NAMES = {"fly": "Fly.io", "render": "Render"}          # railway held until approved
+NAMES = {"fly": "Fly.io", "render": "Render", "vercel": "Vercel", "railway": "Railway", "heroku": "Heroku"}
 def _md(k):
     if k not in NAMES: raise HTTPException(404)
     md = open(os.path.join(DIR, f"{k}.md"), encoding="utf-8").read()

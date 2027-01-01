@@ -152,7 +152,7 @@ def test_llms_txt_tools_and_copy():
     names = site.mcp_tool_names(); assert "inspect" in names and "list" in names and "diagnose_app" not in names and "deploy_template" in names
     if live is not None: assert names == live
     assert f"Tools ({len(names)}" in t and ", ".join(names) in t and ", ".join(names) in c.get("/docs/mcp").text
-    for bad in ("fly.io", "Fly.io", "Render", "Railway", "Heroku", "per workspace", "/workspace", "Unlimited seats", "for teams"): assert bad not in t, bad
+    for bad in ("per workspace", "/workspace", "Unlimited seats", "for teams"): assert bad not in t, bad
     assert "$20/mo for 1 user" in t and "/v1/templates" in t and "/v1/billing/runway" in t and "/v1/regions" in t and "coming_soon" in t
 def test_selfdriving_doc_numbers_from_code():
     from paas import selfheal, lb, engine, site
@@ -228,3 +228,63 @@ def test_internal_domains_are_test_and_flags_sync_to_posthog(monkeypatch):
     assert sent[-1] == b["id"]
     assert owner().post(f"/v1/admin/accounts/{b['id']}/test", json={"is_test": False}, headers={"X-Aloof-CSRF": "1"}).status_code == 200
     assert sent[-1] == b["id"] and q("select is_test from accounts where id=?", (b["id"],), one=True)["is_test"] == 0
+
+def test_new_compare_pages():
+    for k in ("vercel", "railway", "heroku"):
+        r = c.get(f"/compare/{k}")
+        assert r.status_code == 200, f"/compare/{k} failed"
+        h = r.text
+        assert 'class="tbl cmp"' in h and "$1.99/mo" in h, k
+        assert "FIRST1" not in h and "EARLY3" not in h, k
+        for bad in ("sources.md", "test-deploys/", ".log"):
+            assert bad not in h, f"{bad} in /compare/{k}"
+        md = c.get(f"/compare/{k}.md")
+        assert md.status_code == 200 and md.text.startswith("# Aloof vs") and "text/markdown" in md.headers.get("content-type", "")
+        assert "__MCP" not in md.text
+    sm = c.get("/sitemap.xml").text
+    for k in ("vercel", "railway", "heroku"):
+        assert f"/compare/{k}" in sm, f"/compare/{k} not in sitemap"
+
+def test_template_guides():
+    for slug in ("pocketbase", "uptime-kuma"):
+        r = c.get(f"/guides/{slug}")
+        assert r.status_code == 200, f"/guides/{slug} failed"
+        h = r.text
+        assert f"/guides/{slug}.md" in h
+        for bad in ("sources.md", "test-deploys/", ".log", "FIRST1", "EARLY3"):
+            assert bad not in h, f"{bad} in /guides/{slug}"
+        md = c.get(f"/guides/{slug}.md")
+        assert md.status_code == 200 and "text/markdown" in md.headers.get("content-type", "")
+    idx = c.get("/guides").text
+    assert "/guides/pocketbase" in idx and "/guides/uptime-kuma" in idx
+    assert "One-click templates" in idx
+    sm = c.get("/sitemap.xml").text
+    for slug in ("pocketbase", "uptime-kuma"):
+        assert f"/guides/{slug}" in sm, f"/guides/{slug} not in sitemap"
+
+def test_pocketbase_guide_details():
+    r = c.get("/guides/pocketbase")
+    assert r.status_code == 200
+    h = r.text
+    assert "Deploy PocketBase" in h and "aloof deploy --template pocketbase" in h
+    assert "nbg1" in h and "Nuremberg" in h
+    assert "/_/" in h and "/api/health" in h
+    assert "/templates/pocketbase" in h and "/docs/templates" in h
+    for bad in ("SOC 2", "trusted by", "Fly.io", "Render", "Railway", "FIRST1", "Sign in with"):
+        assert bad not in h, bad
+
+def test_uptime_kuma_guide_details():
+    r = c.get("/guides/uptime-kuma")
+    assert r.status_code == 200
+    h = r.text
+    assert "Deploy Uptime Kuma" in h and "aloof deploy --template uptime-kuma" in h
+    assert "louislam/uptime-kuma:2" in h
+    assert "/templates/uptime-kuma" in h
+
+def test_llms_txt_comparisons_and_guides():
+    t = c.get("/llms.txt").text
+    assert "/compare/fly" in t and "/compare/render" in t
+    assert "/compare/vercel" in t and "/compare/railway" in t and "/compare/heroku" in t
+    assert "/blog/aloof-vs-fly-render-railway" in t
+    assert "/guides/pocketbase" in t and "/guides/uptime-kuma" in t
+    assert "/templates/<id>" in t and "PocketBase" in t
